@@ -1,0 +1,31 @@
+version: 2
+
+project_name: eks-upgrade-check
+
+builds:
+  - binary: eks-upgrade-check
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: windows
+        goarch: arm64
+    ldflags:
+      - -s -w
+      - -X github.com/mstrugarevic1/eks-upgrade-check/cmd.buildVersion={{.Version}}
+      - -X github.com/mstrugarevic1/eks-upgrade-check/cmd.commit={{.ShortCommit}}
+      - -X github.com/mstrugarevic1/eks-upgrade-check/cmd.date={{.Date}}
+
+archives:
+  - name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc

@@ -1,0 +1,202 @@
+package checks
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	admissionv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/version"
+	fakediscovery "k8s.io/client-go/discovery/fake"
+	metafake "k8s.io/client-go/metadata/fake"
+)
+
+var testNow = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
+func fixedNow() time.Time { return testNow }
+
+func TestVersionCheck(t *testing.T) {
+	c := VersionCheck{meta{"version", "", "k8s", 15}, fixedNow}
+
+	sc := newSC() // 1.29: upstream EOL 2025-02-28
+	wantStatus(t, run(t, c, sc), StatusWarn)
+
+	sc.Provider = "eks" // EKS 1.29 extended support ended 2026-03-23
+	wantStatus(t, run(t, c, sc), StatusWarn)
+
+	sc.CurrentVersion = version.MustParseMajorMinor("1.36") // upstream EOL 2027-06-28
+	sc.Provider = ""
+	wantStatus(t, run(t, c, sc), StatusPass)
+}
+
+func TestTargetCheck(t *testing.T) {
+	c := TargetCheck{}
+	sc := newSC()
+	wantStatus(t, run(t, c, sc), StatusPass)
+
+	sc.TargetVersion = version.MustParseMajorMinor("1.31")
+	wantStatus(t, run(t, c, sc), StatusBlock)
+
+	sc.TargetVersion = version.MustParseMajorMinor("1.29")
+	wantStatus(t, run(t, c, sc), StatusBlock)
+}
+
+func TestAPIsCheck(t *testing.T) {
+	sc := newSC()
+	sc.CurrentVersion = version.MustParseMajorMinor("1.31")
+	sc.TargetVersion = version.MustParseMajorMinor("1.32")
+
+	sc.KubeClient.Clientset.Discovery().(*fakediscovery.FakeDiscovery).Resources = []*metav1.APIResourceList{{
+		GroupVersion: "flowcontrol.apiserver.k8s.io/v1",
+		APIResources: []metav1.APIResource{{Name: "flowschemas", Kind: "FlowSchema"}},
+	}}
+	obj := &metav1.PartialObjectMetadata{
+		TypeMeta: metav1.TypeMeta{APIVersion: "flowcontrol.apiserver.k8s.io/v1", Kind: "FlowSchema"},
+		ObjectMeta: metav1.ObjectMeta{Name: "custom", Annotations: map[string]string{
+			lastAppliedAnnotation: `{"apiVersion":"flowcontrol.apiserver.k8s.io/v1beta3","kind":"FlowSchema"}`,
+		}},
+	}
+	scheme := metafake.NewTestScheme()
+	_ = metav1.AddMetaToScheme(scheme)
+	sc.KubeClient.Metadata = metafake.NewSimpleMetadataClient(scheme, obj)
+	sc.KubeClient.RawGet = func(context.Context, string) ([]byte, error) {
+		return []byte(`# HELP x
+apiserver_requested_deprecated_apis{group="autoscaling",removed_release="",resource="horizontalpodautoscalers",subresource="",version="v2beta9"} 1
+`), nil
+	}
+
+	r := run(t, APIsCheck{}, sc)
+	wantStatus(t, r, StatusBlock)
+	if len(r.Findings) != 2 {
+		t.Fatalf("want 2 findings (manifest + metric), got %+v", r.Findings)
+	}
+}
+
+func TestDeprecatedAPIMetricBlocks(t *testing.T) {
+	sc := newSC()
+	sc.KubeClient.RawGet = func(context.Context, string) ([]byte, error) {
+		return []byte(`apiserver_requested_deprecated_apis{group="flowcontrol.apiserver.k8s.io",removed_release="1.29",resource="flowschemas",subresource="",version="v1beta2"} 1`), nil
+	}
+	f := deprecatedAPIRequests(context.Background(), sc)
+	if len(f) != 1 || f[0].Severity != SeverityBlock {
+		t.Fatalf("want one BLOCK finding, got %+v", f)
+	}
+}
+
+func node(name, kubelet string, ready bool) *corev1.Node {
+	st := corev1.ConditionTrue
+	if !ready {
+		st = corev1.ConditionFalse
+	}
+	return &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Status: corev1.NodeStatus{
+			NodeInfo:   corev1.NodeSystemInfo{KubeletVersion: kubelet},
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: st}},
+		},
+	}
+}
+
+func TestNodesCheck(t *testing.T) {
+	wantStatus(t, run(t, NodesCheck{}, newSC(node("a", "v1.29.3", true))), StatusPass)
+	wantStatus(t, run(t, NodesCheck{}, newSC(node("a", "v1.28.3", true))), StatusWarn)
+	wantStatus(t, run(t, NodesCheck{}, newSC(node("a", "v1.29.3", false))), StatusWarn)
+	wantStatus(t, run(t, NodesCheck{}, newSC(node("a", "v1.26.1-eks-1", true))), StatusBlock)
+}
+
+func TestPDBCheck(t *testing.T) {
+	pdb := func(allowed int32) *policyv1.PodDisruptionBudget {
+		return &policyv1.PodDisruptionBudget{
+			ObjectMeta: metav1.ObjectMeta{Name: "redis", Namespace: "cache"},
+			Spec:       policyv1.PodDisruptionBudgetSpec{MaxUnavailable: ptr(intstr.FromInt32(0))},
+			Status:     policyv1.PodDisruptionBudgetStatus{ExpectedPods: 1, CurrentHealthy: 1, DisruptionsAllowed: allowed},
+		}
+	}
+	wantStatus(t, run(t, PDBCheck{}, newSC(pdb(1))), StatusPass)
+	wantStatus(t, run(t, PDBCheck{}, newSC(pdb(0))), StatusBlock)
+}
+
+func TestWorkloadsCheck(t *testing.T) {
+	c := WorkloadsCheck{now: fixedNow}
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "app"},
+		Spec:       appsv1.DeploymentSpec{Replicas: ptr(int32(2))},
+	}
+	crash := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "crash", Namespace: "app", CreationTimestamp: metav1.NewTime(testNow)},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
+			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+		}}},
+	}
+	freshPending := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "new", Namespace: "app", CreationTimestamp: metav1.NewTime(testNow.Add(-time.Minute))},
+		Status:     corev1.PodStatus{Phase: corev1.PodPending},
+	}
+
+	wantStatus(t, run(t, c, newSC(freshPending)), StatusPass)
+	r := run(t, c, newSC(dep, crash))
+	wantStatus(t, r, StatusWarn)
+	if len(r.Findings) != 2 {
+		t.Fatalf("want 2 findings, got %+v", r.Findings)
+	}
+}
+
+func TestWebhooksCheck(t *testing.T) {
+	webhook := &admissionv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: "policy"},
+		Webhooks: []admissionv1.ValidatingWebhook{{
+			Name:          "validate.example.com",
+			FailurePolicy: ptr(admissionv1.Fail),
+			ClientConfig:  admissionv1.WebhookClientConfig{Service: &admissionv1.ServiceReference{Namespace: "policy", Name: "webhook"}},
+		}},
+	}
+	readySlice := &discoveryv1.EndpointSlice{
+		ObjectMeta: metav1.ObjectMeta{Name: "webhook-abc", Namespace: "policy", Labels: map[string]string{discoveryv1.LabelServiceName: "webhook"}},
+		Endpoints:  []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.1"}, Conditions: discoveryv1.EndpointConditions{Ready: ptr(true)}}},
+	}
+	wantStatus(t, run(t, WebhooksCheck{}, newSC(webhook)), StatusWarn)
+	wantStatus(t, run(t, WebhooksCheck{}, newSC([]runtime.Object{webhook, readySlice}...)), StatusPass)
+}
+
+func TestKarpenterCheck(t *testing.T) {
+	karp := func(image string) *appsv1.Deployment {
+		return &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "karpenter", Namespace: "kube-system", Labels: map[string]string{"app.kubernetes.io/name": "karpenter"}},
+			Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{Name: "controller", Image: image}},
+			}}},
+		}
+	}
+	sc := newSC()
+	wantStatus(t, run(t, KarpenterCheck{}, sc), StatusSkip) // no provider
+
+	sc.Provider = "eks"
+	wantStatus(t, run(t, KarpenterCheck{}, sc), StatusSkip) // not installed
+
+	sc = newSC(karp("public.ecr.aws/karpenter/controller:0.36.2@sha256:abc"))
+	sc.Provider = "eks"
+	wantStatus(t, run(t, KarpenterCheck{}, sc), StatusBlock) // 1.30 needs >= 0.37
+
+	sc = newSC(karp("public.ecr.aws/karpenter/controller:1.0.5"))
+	sc.Provider = "eks"
+	wantStatus(t, run(t, KarpenterCheck{}, sc), StatusPass)
+}
+
+func TestImageTag(t *testing.T) {
+	for in, want := range map[string]string{
+		"registry:5000/karpenter/controller:1.2.0@sha256:x": "1.2.0",
+		"karpenter/controller":                              "",
+		"registry:5000/karpenter/controller":                "",
+	} {
+		if got := imageTag(in); got != want {
+			t.Errorf("imageTag(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

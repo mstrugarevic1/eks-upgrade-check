@@ -1,0 +1,56 @@
+# Source data for eks-upgrade-check. Embedded into the binary at build time.
+# Update this file when new Kubernetes versions are released.
+
+# Newest Kubernetes minor version known to this catalog.
+latest: "1.37"
+
+# Removed Kubernetes APIs (1.25 to 1.33).
+# https://kubernetes.io/docs/reference/using-api/deprecation-guide/
+apis:
+  - {group: batch, version: v1beta1, kind: CronJob, resource: cronjobs, deprecated_in: "1.21", removed_in: "1.25", replacement: batch/v1}
+  - {group: discovery.k8s.io, version: v1beta1, kind: EndpointSlice, resource: endpointslices, deprecated_in: "1.21", removed_in: "1.25", replacement: discovery.k8s.io/v1}
+  - {group: events.k8s.io, version: v1beta1, kind: Event, resource: events, deprecated_in: "1.21", removed_in: "1.25", replacement: events.k8s.io/v1}
+  - {group: autoscaling, version: v2beta1, kind: HorizontalPodAutoscaler, resource: horizontalpodautoscalers, deprecated_in: "1.22", removed_in: "1.25", replacement: autoscaling/v2}
+  - {group: policy, version: v1beta1, kind: PodDisruptionBudget, resource: poddisruptionbudgets, deprecated_in: "1.21", removed_in: "1.25", replacement: policy/v1}
+  - {group: policy, version: v1beta1, kind: PodSecurityPolicy, resource: podsecuritypolicies, deprecated_in: "1.21", removed_in: "1.25", replacement: Pod Security Admission}
+  - {group: node.k8s.io, version: v1beta1, kind: RuntimeClass, resource: runtimeclasses, deprecated_in: "1.22", removed_in: "1.25", replacement: node.k8s.io/v1}
+  - {group: flowcontrol.apiserver.k8s.io, version: v1beta1, kind: FlowSchema, resource: flowschemas, deprecated_in: "1.23", removed_in: "1.26", replacement: flowcontrol.apiserver.k8s.io/v1}
+  - {group: flowcontrol.apiserver.k8s.io, version: v1beta1, kind: PriorityLevelConfiguration, resource: prioritylevelconfigurations, deprecated_in: "1.23", removed_in: "1.26", replacement: flowcontrol.apiserver.k8s.io/v1}
+  - {group: autoscaling, version: v2beta2, kind: HorizontalPodAutoscaler, resource: horizontalpodautoscalers, deprecated_in: "1.23", removed_in: "1.26", replacement: autoscaling/v2}
+  - {group: storage.k8s.io, version: v1beta1, kind: CSIStorageCapacity, resource: csistoragecapacities, deprecated_in: "1.24", removed_in: "1.27", replacement: storage.k8s.io/v1}
+  - {group: flowcontrol.apiserver.k8s.io, version: v1beta2, kind: FlowSchema, resource: flowschemas, deprecated_in: "1.26", removed_in: "1.29", replacement: flowcontrol.apiserver.k8s.io/v1}
+  - {group: flowcontrol.apiserver.k8s.io, version: v1beta2, kind: PriorityLevelConfiguration, resource: prioritylevelconfigurations, deprecated_in: "1.26", removed_in: "1.29", replacement: flowcontrol.apiserver.k8s.io/v1}
+  - {group: flowcontrol.apiserver.k8s.io, version: v1beta3, kind: FlowSchema, resource: flowschemas, deprecated_in: "1.29", removed_in: "1.32", replacement: flowcontrol.apiserver.k8s.io/v1}
+  - {group: flowcontrol.apiserver.k8s.io, version: v1beta3, kind: PriorityLevelConfiguration, resource: prioritylevelconfigurations, deprecated_in: "1.29", removed_in: "1.32", replacement: flowcontrol.apiserver.k8s.io/v1}
+
+# Support end dates per minor version (YYYY-MM-DD). Empty means unknown.
+# Upstream: https://kubernetes.io/releases/patch-releases/
+# EKS: https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html
+versions:
+  "1.25": {upstream_eol: "2023-10-28", eks_standard_end: "2024-05-01", eks_extended_end: "2025-05-01"}
+  "1.26": {upstream_eol: "2024-02-28", eks_standard_end: "2024-06-11", eks_extended_end: "2025-06-11"}
+  "1.27": {upstream_eol: "2024-06-28", eks_standard_end: "2024-07-24", eks_extended_end: "2025-07-24"}
+  "1.28": {upstream_eol: "2024-10-28", eks_standard_end: "2024-11-26", eks_extended_end: "2025-11-26"}
+  "1.29": {upstream_eol: "2025-02-28", eks_standard_end: "2025-03-23", eks_extended_end: "2026-03-23"}
+  "1.30": {upstream_eol: "2025-06-28", eks_standard_end: "2025-07-23", eks_extended_end: "2026-07-23"}
+  "1.31": {upstream_eol: "2025-10-28", eks_standard_end: "2025-11-26", eks_extended_end: "2026-11-26"}
+  "1.32": {upstream_eol: "2026-02-28", eks_standard_end: "2026-03-23", eks_extended_end: "2027-03-23"}
+  "1.33": {upstream_eol: "2026-06-28", eks_standard_end: "2026-07-29", eks_extended_end: "2027-07-29"}
+  "1.34": {upstream_eol: "2026-10-27", eks_standard_end: "2026-12-02", eks_extended_end: "2027-12-02"}
+  "1.35": {upstream_eol: "2027-02-28"}
+  "1.36": {upstream_eol: "2027-06-28"}
+  "1.37": {upstream_eol: "2027-10-28"}
+
+# Minimum Karpenter version per Kubernetes minor version.
+# https://karpenter.sh/docs/upgrading/compatibility/
+karpenter:
+  "1.25": "0.21.0"
+  "1.26": "0.28.0"
+  "1.27": "0.28.0"
+  "1.28": "0.31.0"
+  "1.29": "0.34.0"
+  "1.30": "0.37.0"
+  "1.31": "1.0.5"
+  "1.32": "1.2.0"
+  "1.33": "1.5.0"
+  "1.34": "1.6.0"

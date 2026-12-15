@@ -1,0 +1,166 @@
+package checks
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	awssdk "github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/aws-sdk-go-v2/service/eks"
+	ekstypes "github.com/aws/aws-sdk-go-v2/service/eks/types"
+	"github.com/aws/aws-sdk-go-v2/service/servicequotas"
+	sqtypes "github.com/aws/aws-sdk-go-v2/service/servicequotas/types"
+
+	"github.com/mstrugarevic1/eks-upgrade-check/pkg/aws"
+)
+
+// fakeEKS returns canned responses. Methods not overridden panic via the nil embedded interface.
+type fakeEKS struct {
+	aws.EKSAPI
+	insights      []ekstypes.InsightSummary
+	addonVersion  string
+	compatible    []string
+	subnets       []string
+	nodeSubnets   []string
+	fargateStatus ekstypes.FargateProfileStatus
+	noFargate     bool
+}
+
+func (f *fakeEKS) ListInsights(context.Context, *eks.ListInsightsInput, ...func(*eks.Options)) (*eks.ListInsightsOutput, error) {
+	return &eks.ListInsightsOutput{Insights: f.insights}, nil
+}
+
+func (f *fakeEKS) DescribeInsight(_ context.Context, in *eks.DescribeInsightInput, _ ...func(*eks.Options)) (*eks.DescribeInsightOutput, error) {
+	return &eks.DescribeInsightOutput{Insight: &ekstypes.Insight{Id: in.Id, Recommendation: awssdk.String("do the thing")}}, nil
+}
+
+func (f *fakeEKS) ListAddons(context.Context, *eks.ListAddonsInput, ...func(*eks.Options)) (*eks.ListAddonsOutput, error) {
+	return &eks.ListAddonsOutput{Addons: []string{"vpc-cni"}}, nil
+}
+
+func (f *fakeEKS) DescribeAddon(_ context.Context, in *eks.DescribeAddonInput, _ ...func(*eks.Options)) (*eks.DescribeAddonOutput, error) {
+	return &eks.DescribeAddonOutput{Addon: &ekstypes.Addon{AddonName: in.AddonName, AddonVersion: &f.addonVersion, Status: ekstypes.AddonStatusActive}}, nil
+}
+
+func (f *fakeEKS) DescribeAddonVersions(context.Context, *eks.DescribeAddonVersionsInput, ...func(*eks.Options)) (*eks.DescribeAddonVersionsOutput, error) {
+	var vs []ekstypes.AddonVersionInfo
+	for _, v := range f.compatible {
+		vs = append(vs, ekstypes.AddonVersionInfo{AddonVersion: awssdk.String(v)})
+	}
+	return &eks.DescribeAddonVersionsOutput{Addons: []ekstypes.AddonInfo{{AddonVersions: vs}}}, nil
+}
+
+func (f *fakeEKS) DescribeCluster(context.Context, *eks.DescribeClusterInput, ...func(*eks.Options)) (*eks.DescribeClusterOutput, error) {
+	return &eks.DescribeClusterOutput{Cluster: &ekstypes.Cluster{ResourcesVpcConfig: &ekstypes.VpcConfigResponse{SubnetIds: f.subnets}}}, nil
+}
+
+func (f *fakeEKS) ListNodegroups(context.Context, *eks.ListNodegroupsInput, ...func(*eks.Options)) (*eks.ListNodegroupsOutput, error) {
+	return &eks.ListNodegroupsOutput{Nodegroups: []string{"ng1"}}, nil
+}
+
+func (f *fakeEKS) DescribeNodegroup(context.Context, *eks.DescribeNodegroupInput, ...func(*eks.Options)) (*eks.DescribeNodegroupOutput, error) {
+	return &eks.DescribeNodegroupOutput{Nodegroup: &ekstypes.Nodegroup{Subnets: f.nodeSubnets}}, nil
+}
+
+func (f *fakeEKS) ListFargateProfiles(context.Context, *eks.ListFargateProfilesInput, ...func(*eks.Options)) (*eks.ListFargateProfilesOutput, error) {
+	if f.noFargate {
+		return &eks.ListFargateProfilesOutput{}, nil
+	}
+	return &eks.ListFargateProfilesOutput{FargateProfileNames: []string{"default"}}, nil
+}
+
+func (f *fakeEKS) DescribeFargateProfile(_ context.Context, in *eks.DescribeFargateProfileInput, _ ...func(*eks.Options)) (*eks.DescribeFargateProfileOutput, error) {
+	return &eks.DescribeFargateProfileOutput{FargateProfile: &ekstypes.FargateProfile{FargateProfileName: in.FargateProfileName, Status: f.fargateStatus}}, nil
+}
+
+type fakeEC2 struct {
+	aws.EC2API
+	free map[string]int32
+	enis int
+}
+
+func (f *fakeEC2) DescribeSubnets(context.Context, *ec2.DescribeSubnetsInput, ...func(*ec2.Options)) (*ec2.DescribeSubnetsOutput, error) {
+	var out []ec2types.Subnet
+	for id, n := range f.free {
+		out = append(out, ec2types.Subnet{SubnetId: awssdk.String(id), AvailableIpAddressCount: awssdk.Int32(n)})
+	}
+	return &ec2.DescribeSubnetsOutput{Subnets: out}, nil
+}
+
+func (f *fakeEC2) DescribeNetworkInterfaces(context.Context, *ec2.DescribeNetworkInterfacesInput, ...func(*ec2.Options)) (*ec2.DescribeNetworkInterfacesOutput, error) {
+	return &ec2.DescribeNetworkInterfacesOutput{NetworkInterfaces: make([]ec2types.NetworkInterface, f.enis)}, nil
+}
+
+type fakeQuotas struct{ limit float64 }
+
+func (f fakeQuotas) GetServiceQuota(context.Context, *servicequotas.GetServiceQuotaInput, ...func(*servicequotas.Options)) (*servicequotas.GetServiceQuotaOutput, error) {
+	return &servicequotas.GetServiceQuotaOutput{Quota: &sqtypes.ServiceQuota{Value: awssdk.Float64(f.limit)}}, nil
+}
+
+func eksSC(e *fakeEKS, c *fakeEC2) *ScanContext {
+	sc := newSC()
+	sc.Provider = "eks"
+	sc.AWSClient = &aws.Client{EKS: e, EC2: c, Quotas: fakeQuotas{limit: 5000}, ClusterName: "prod", Region: "eu-west-1"}
+	return sc
+}
+
+func TestEKSChecksSkipWithoutProvider(t *testing.T) {
+	for _, c := range []CheckRunner{InsightsCheck{}, AddonsCheck{}, SubnetsCheck{}, FargateCheck{}} {
+		wantStatus(t, run(t, c, newSC()), StatusSkip)
+	}
+}
+
+func TestEKSChecksErrorWithoutClient(t *testing.T) {
+	sc := newSC()
+	sc.Provider = "eks"
+	sc.AWSError = errors.New("no credentials")
+	if _, err := (InsightsCheck{}).Run(context.Background(), sc); err == nil {
+		t.Fatal("want error when AWS client is missing")
+	}
+}
+
+func TestInsightsCheck(t *testing.T) {
+	e := &fakeEKS{insights: []ekstypes.InsightSummary{
+		{Id: awssdk.String("1"), Name: awssdk.String("ok"), InsightStatus: &ekstypes.InsightStatus{Status: ekstypes.InsightStatusValuePassing}},
+		{Id: awssdk.String("2"), Name: awssdk.String("Deprecated APIs"), InsightStatus: &ekstypes.InsightStatus{Status: ekstypes.InsightStatusValueError, Reason: awssdk.String("removed API in use")}},
+	}}
+	r := run(t, InsightsCheck{}, eksSC(e, nil))
+	wantStatus(t, r, StatusBlock)
+	if len(r.Findings) != 1 || r.Findings[0].Remediation != "do the thing" {
+		t.Fatalf("unexpected findings: %+v", r.Findings)
+	}
+}
+
+func TestAddonsCheck(t *testing.T) {
+	e := &fakeEKS{addonVersion: "v1.15.0-eksbuild.1", compatible: []string{"v1.18.0-eksbuild.1", "v1.15.0-eksbuild.1"}}
+	wantStatus(t, run(t, AddonsCheck{}, eksSC(e, nil)), StatusPass)
+
+	e.compatible = []string{"v1.18.0-eksbuild.1"}
+	wantStatus(t, run(t, AddonsCheck{}, eksSC(e, nil)), StatusWarn)
+}
+
+func TestSubnetsCheck(t *testing.T) {
+	e := &fakeEKS{subnets: []string{"subnet-a", "subnet-b"}, nodeSubnets: []string{"subnet-c"}}
+	c := &fakeEC2{free: map[string]int32{"subnet-a": 100, "subnet-b": 100, "subnet-c": 500}, enis: 10}
+	wantStatus(t, run(t, SubnetsCheck{}, eksSC(e, c)), StatusPass)
+
+	c.free = map[string]int32{"subnet-a": 2, "subnet-b": 0, "subnet-c": 500}
+	wantStatus(t, run(t, SubnetsCheck{}, eksSC(e, c)), StatusBlock)
+
+	c.free = map[string]int32{"subnet-a": 100, "subnet-b": 100, "subnet-c": 500}
+	c.enis = 4500
+	wantStatus(t, run(t, SubnetsCheck{}, eksSC(e, c)), StatusWarn)
+}
+
+func TestFargateCheck(t *testing.T) {
+	e := &fakeEKS{noFargate: true}
+	wantStatus(t, run(t, FargateCheck{}, eksSC(e, nil)), StatusSkip)
+
+	e = &fakeEKS{fargateStatus: ekstypes.FargateProfileStatusActive}
+	wantStatus(t, run(t, FargateCheck{}, eksSC(e, nil)), StatusPass)
+
+	e.fargateStatus = ekstypes.FargateProfileStatusCreateFailed
+	wantStatus(t, run(t, FargateCheck{}, eksSC(e, nil)), StatusWarn)
+}
