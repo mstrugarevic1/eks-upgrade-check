@@ -4,10 +4,15 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
 	ekstypes "github.com/aws/aws-sdk-go-v2/service/eks/types"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/version"
 
 	"github.com/mstrugarevic1/eks-upgrade-check/internal/catalog"
@@ -73,7 +78,79 @@ func (AddonsCheck) Run(ctx context.Context, sc *ScanContext) (*CheckResult, erro
 			})
 		}
 	}
-	return newResult(findings), nil
+	self, err := selfManagedAddons(ctx, sc, names, target)
+	if err != nil {
+		return nil, err
+	}
+	return newResult(append(findings, self...)), nil
+}
+
+// coreAddons maps EKS add-on names to the kube-system workloads that run them.
+var coreAddons = []struct{ addon, kind, name string }{
+	{"coredns", "Deployment", "coredns"},
+	{"kube-proxy", "DaemonSet", "kube-proxy"},
+	{"vpc-cni", "DaemonSet", "aws-node"},
+}
+
+// selfManagedAddons checks core add-ons that are installed without EKS managed add-ons.
+func selfManagedAddons(ctx context.Context, sc *ScanContext, managed []string, target string) ([]Finding, error) {
+	var findings []Finding
+	for _, a := range coreAddons {
+		if slices.Contains(managed, a.addon) {
+			continue
+		}
+		var containers []corev1.Container
+		var err error
+		if a.kind == "Deployment" {
+			var d *appsv1.Deployment
+			if d, err = sc.KubeClient.Clientset.AppsV1().Deployments("kube-system").Get(ctx, a.name, metav1.GetOptions{}); err == nil {
+				containers = d.Spec.Template.Spec.Containers
+			}
+		} else {
+			var ds *appsv1.DaemonSet
+			if ds, err = sc.KubeClient.Clientset.AppsV1().DaemonSets("kube-system").Get(ctx, a.name, metav1.GetOptions{}); err == nil {
+				containers = ds.Spec.Template.Spec.Containers
+			}
+		}
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("get %s kube-system/%s: %w", a.kind, a.name, err)
+		}
+
+		tag := ""
+		for i, c := range containers {
+			if i == 0 || c.Name == a.name {
+				tag = imageTag(c.Image)
+			}
+		}
+		res := "Self-managed " + a.addon + " " + tag
+		if _, err := version.ParseGeneric(tag); err != nil {
+			findings = append(findings, Finding{Severity: SeverityLow, Resource: res, Namespace: "kube-system", Message: "cannot parse version from image tag", Remediation: "Check compatibility with Kubernetes " + target + " manually."})
+			continue
+		}
+		compatible, def, err := compatibleAddonVersions(ctx, sc.AWSClient.EKS, a.addon, target)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(compatible, func(v string) bool { return addonBase(v) == addonBase(tag) }) {
+			findings = append(findings, Finding{
+				Severity:    SeverityMedium,
+				Resource:    res,
+				Namespace:   "kube-system",
+				Message:     "version is not listed as compatible with Kubernetes " + target,
+				Remediation: fmt.Sprintf("EKS does not update self-managed add-ons. Update the image manually (default for %s: %s).", target, def),
+			})
+		}
+	}
+	return findings, nil
+}
+
+// addonBase strips build suffixes: v1.31.2-minimal-eksbuild.3 and v1.31.2-eksbuild.1 both become v1.31.2.
+func addonBase(v string) string {
+	base, _, _ := strings.Cut(v, "-")
+	return base
 }
 
 func compatibleAddonVersions(ctx context.Context, api eks.DescribeAddonVersionsAPIClient, name, k8sVersion string) (versions []string, def string, err error) {

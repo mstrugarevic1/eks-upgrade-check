@@ -39,7 +39,7 @@ With `--provider=eks`, the cluster name and region are read from the kubeconfig.
 
 Kubernetes: version support, target version, deprecated APIs, node kubelet skew and health, PDB drain blockers, workload health, fail-closed validating and mutating webhooks.
 
-EKS (`--provider=eks`): Upgrade Insights, add-on compatibility, subnet IPs and ENI quota, Karpenter version, Fargate profiles.
+EKS (`--provider=eks`): Upgrade Insights, add-on compatibility (managed and self-managed coredns, kube-proxy, aws-node), subnet IPs and ENI quota, Karpenter version, Fargate profiles.
 
 The terminal report ends with an "Upgrade plan" section: the version each managed add-on should run on the target version. These recommendations do not affect the score or exit code.
 
@@ -56,7 +56,7 @@ The tool uses your kubeconfig identity and AWS credentials as they are. For CI, 
 | API group | Resources | Verbs |
 |-----------|-----------|-------|
 | core | nodes, pods, namespaces | get, list |
-| apps | deployments | get, list |
+| apps | deployments, daemonsets | get, list |
 | policy | poddisruptionbudgets | get, list |
 | admissionregistration.k8s.io | validatingwebhookconfigurations, mutatingwebhookconfigurations | get, list |
 | discovery.k8s.io | endpointslices | get, list |

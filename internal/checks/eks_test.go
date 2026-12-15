@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
@@ -14,6 +15,12 @@ import (
 	ekstypes "github.com/aws/aws-sdk-go-v2/service/eks/types"
 	"github.com/aws/aws-sdk-go-v2/service/servicequotas"
 	sqtypes "github.com/aws/aws-sdk-go-v2/service/servicequotas/types"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 
 	"github.com/mstrugarevic1/eks-upgrade-check/pkg/aws"
 )
@@ -164,6 +171,38 @@ func TestAddonsCheck(t *testing.T) {
 	wantStatus(t, r, StatusWarn)
 	if len(r.Findings) != 2 || r.Findings[0].Severity != SeverityInfo || r.Findings[1].Severity != SeverityHigh {
 		t.Fatalf("incompatible: unexpected findings: %+v", r.Findings)
+	}
+}
+
+func TestSelfManagedAddons(t *testing.T) {
+	image := func(name, tag string) corev1.PodSpec {
+		return corev1.PodSpec{Containers: []corev1.Container{{Name: name, Image: "602401143452.dkr.ecr.eu-west-1.amazonaws.com/eks/" + name + ":" + tag}}}
+	}
+	objs := func(corednsTag string) []runtime.Object {
+		return []runtime.Object{
+			&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "coredns", Namespace: "kube-system"}, Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: image("coredns", corednsTag)}}},
+			&appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: "kube-proxy", Namespace: "kube-system"}, Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: image("kube-proxy", "v1.18.0-minimal-eksbuild.2")}}},
+			// vpc-cni is a managed add-on in fakeEKS, so this is not reported again.
+			&appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: "aws-node", Namespace: "kube-system"}, Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: image("aws-node", "v0.1.0")}}},
+		}
+	}
+	e := &fakeEKS{addonVersion: "v1.18.0-eksbuild.1", compatible: []string{"v1.18.0-eksbuild.1"}}
+
+	for _, tc := range []struct {
+		tag  string
+		want Severity
+	}{
+		{"v1.10.1-eksbuild.1", SeverityMedium},
+		{"latest", SeverityLow},
+	} {
+		sc := eksSC(e, nil)
+		sc.KubeClient.Clientset = kubefake.NewClientset(objs(tc.tag)...)
+		r := run(t, AddonsCheck{}, sc)
+		wantStatus(t, r, StatusWarn)
+		// vpc-cni recommendation plus one coredns finding; kube-proxy is compatible.
+		if len(r.Findings) != 2 || r.Findings[1].Severity != tc.want || !strings.Contains(r.Findings[1].Resource, "coredns") {
+			t.Fatalf("tag %s: unexpected findings: %+v", tc.tag, r.Findings)
+		}
 	}
 }
 

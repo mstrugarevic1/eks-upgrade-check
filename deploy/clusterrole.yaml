@@ -17,7 +17,7 @@ rules:
     resources: [nodes, pods, namespaces]
     verbs: [get, list]
   - apiGroups: [apps]
-    resources: [deployments]
+    resources: [deployments, daemonsets]
     verbs: [get, list]
   - apiGroups: [policy]
     resources: [poddisruptionbudgets]
