@@ -15,6 +15,12 @@ It only performs Get and List requests. It does not change anything in the clust
 
 The tool is designed to be read-only, but run it first with a least-privilege identity (see [Required permissions](#required-permissions)) on a non-production cluster.
 
+## Example
+
+![Terminal output mockup](docs/screenshot.png)
+
+*Mockup of the terminal output. Not a scan of a real cluster.*
+
 ## Install
 
 Download a binary from the [releases page](https://github.com/mstrugarevic1/eks-upgrade-check/releases), or build from source (Go 1.27+):
