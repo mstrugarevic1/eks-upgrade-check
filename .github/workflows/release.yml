@@ -24,3 +24,13 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Build and push the container image, then link it from the release notes.
+  docker:
+    needs: goreleaser
+    permissions:
+      contents: write
+      packages: write
+    uses: ./.github/workflows/docker-release.yml
+    with:
+      tag: ${{ github.ref_name }}

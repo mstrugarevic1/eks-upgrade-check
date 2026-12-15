@@ -1,0 +1,135 @@
+name: Docker image
+
+# Builds a multi-arch image for a release, pushes it to GitHub Container
+# Registry (ghcr.io) and adds a "Container image" section with the link to
+# the release notes.
+#
+# release.yml calls this after goreleaser publishes a release. There is no
+# `release` trigger: goreleaser's GITHUB_TOKEN events never start workflows,
+# and a release made in the UI pushes a v* tag that release.yml handles
+# already, so the trigger would only build the image a second time.
+# workflow_dispatch rebuilds the image for an existing release.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to build, e.g. v1.2.3
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build, e.g. v1.2.3
+        required: true
+        type: string
+
+permissions:
+  contents: write # edit the release notes
+  packages: write # push to ghcr.io
+
+concurrency:
+  group: docker-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag }}
+  REGISTRY: ghcr.io
+  IMAGE_NAME: eks-upgrade-check
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Release info
+        id: info
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The image tags are derived from the version, so it must be semver.
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$TAG' is not a semver tag like v1.2.3 or v1.2.3-rc.1"
+            exit 1
+          fi
+          # ghcr.io image names must be lowercase.
+          echo "image=${REGISTRY}/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+          # The commit of the tag, short like goreleaser's, not the run's sha.
+          echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          # Move "latest" only when this is GitHub's latest release, so a
+          # rebuild of an old release or an older-line patch leaves it alone.
+          latest=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
+          echo "is_latest=$([ "$latest" = "$TAG" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # The org.opencontainers.image.source label this adds links the package
+      # to this repository on GitHub.
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.info.outputs.image }}
+          flavor: latest=false
+          tags: |
+            type=semver,pattern={{version}},value=${{ env.TAG }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.TAG }}
+            type=raw,value=latest,enable=${{ steps.info.outputs.is_latest }}
+
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ steps.info.outputs.commit }}
+            DATE=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created'] }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Link the image from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.info.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          package_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/pkgs/container/${IMAGE_NAME}"
+          section=$(cat <<EOF
+          <!-- container-image:start -->
+          ### Container image
+
+          [\`${IMAGE}:${VERSION}\`](${package_url}) (linux/amd64, linux/arm64)
+
+          \`\`\`sh
+          docker pull ${IMAGE}:${VERSION}
+          # or pinned by digest
+          docker pull ${IMAGE}@${DIGEST}
+          \`\`\`
+          <!-- container-image:end -->
+          EOF
+          )
+
+          # Replace an earlier section from a rerun rather than adding another.
+          gh release view "$TAG" --json body -q .body \
+            | sed '/<!-- container-image:start -->/,/<!-- container-image:end -->/d' \
+            > notes.md
+          printf '\n%s\n' "$section" >> notes.md
+          gh release edit "$TAG" --notes-file notes.md
+
+          {
+            echo "### Pushed ${IMAGE}:${VERSION}"
+            echo "${package_url}"
+          } >> "$GITHUB_STEP_SUMMARY"
