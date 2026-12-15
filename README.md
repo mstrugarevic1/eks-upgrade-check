@@ -1,6 +1,10 @@
 # eks-upgrade-check
 
-Read-only CLI that checks whether a Kubernetes cluster is ready for a minor version upgrade. With `--provider=eks` it adds EKS-specific checks through the AWS API. It only reads (Get/List) and never changes the cluster or the AWS account.
+A single binary that checks whether an Amazon EKS cluster is ready for a Kubernetes minor version upgrade. It looks at the whole upgrade, not only the control plane: worker nodes, add-ons and the workloads that have to move when nodes are replaced.
+
+It only reads (Get/List) and never changes the cluster or the AWS account. Run it with `--provider=eks` to enable the checks that use the AWS API.
+
+This is a pet project, written to learn Go and to have one tool to run before an upgrade instead of a list of manual checks.
 
 ## Disclaimer
 
@@ -37,9 +41,16 @@ With `--provider=eks`, the cluster name and region are read from the kubeconfig.
 
 ## Checks
 
-Kubernetes: version support, target version, deprecated APIs, node kubelet skew and health, PDB drain blockers, workload health, fail-closed validating and mutating webhooks.
+| Area | What is checked |
+|------|-----------------|
+| Control plane | Current version support (EKS standard/extended support dates), target is the next minor version, EKS Upgrade Insights |
+| APIs | Deprecated and removed APIs still in use, fail-closed validating and mutating webhooks with no ready endpoints |
+| Worker nodes | Kubelet version skew, NotReady and cordoned nodes, recommended AMI release per managed node group, Karpenter version and EC2NodeClass AMI selection, Fargate profiles |
+| Add-ons | Managed add-on compatibility with the target version, self-managed coredns, kube-proxy and aws-node |
+| Workloads and drain | PDBs that block node drains, unavailable deployments, crashlooping and pending pods |
+| Capacity | Free IPs in cluster and node subnets, ENI quota |
 
-EKS (`--provider=eks`): Upgrade Insights, add-on compatibility (managed and self-managed coredns, kube-proxy, aws-node), node group AMI releases, subnet IPs and ENI quota, Karpenter version and EC2NodeClass AMI selection, Fargate profiles.
+EKS-only checks (Upgrade Insights, add-ons, AMIs, subnets, Karpenter, Fargate) run with `--provider=eks`.
 
 The terminal report ends with an "Upgrade plan" section: the version each managed add-on should run on the target version and the recommended AMI release for each managed node group. These recommendations do not affect the score or exit code.
 
