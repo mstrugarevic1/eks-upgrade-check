@@ -45,7 +45,7 @@ With `--provider=eks`, the cluster name and region are read from the kubeconfig.
 |------|-----------------|
 | Control plane | Current version support (EKS standard/extended support dates), target is the next minor version, EKS Upgrade Insights |
 | APIs | Deprecated and removed APIs still in use, fail-closed validating and mutating webhooks with no ready endpoints |
-| Worker nodes | Kubelet version skew, NotReady and cordoned nodes, workloads pinned to a hostname or node group, recommended AMI release per managed node group, Karpenter version and EC2NodeClass AMI selection, Fargate profiles |
+| Worker nodes | Kubelet version skew, NotReady and cordoned nodes, workloads pinned to a hostname or node group, recommended AMI release per managed node group, Karpenter version, EC2NodeClass AMI selection and NodePool limits, Fargate profiles |
 | Add-ons | Managed add-on compatibility with the target version, self-managed coredns, kube-proxy and aws-node |
 | Workloads and drain | PDBs that block node drains, pods covered by several PDBs, pods without a controller, single-replica workloads, unavailable deployments, crashlooping and pending pods, namespaces and pods stuck in Terminating |
 | Capacity | Free IPs in cluster and node subnets, ENI quota |
@@ -72,6 +72,7 @@ The tool uses your kubeconfig identity and AWS credentials as they are. For CI, 
 | admissionregistration.k8s.io | validatingwebhookconfigurations, mutatingwebhookconfigurations | get, list |
 | discovery.k8s.io | endpointslices | get, list |
 | karpenter.k8s.aws | ec2nodeclasses | get, list |
+| karpenter.sh | nodepools | get, list |
 | catalog API groups | resources from `catalog/deprecations.yaml` | list |
 | non-resource | /version, /metrics, /api, /apis | get |
 

@@ -3,9 +3,12 @@ package checks
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -15,7 +18,7 @@ import (
 )
 
 // KarpenterCheck compares the installed Karpenter version to the minimum for the target
-// and checks the AMI selection of EC2NodeClasses.
+// and checks EC2NodeClass AMI selection and NodePool limits.
 type KarpenterCheck struct{ meta }
 
 func (KarpenterCheck) Run(ctx context.Context, sc *ScanContext) (*CheckResult, error) {
@@ -58,7 +61,54 @@ func (KarpenterCheck) Run(ctx context.Context, sc *ScanContext) (*CheckResult, e
 	if err != nil {
 		return nil, err
 	}
-	return newResult(append(findings, nc...)), nil
+	np, err := nodePoolLimits(ctx, sc)
+	if err != nil {
+		return nil, err
+	}
+	return newResult(append(append(findings, nc...), np...)), nil
+}
+
+var nodePoolGVR = schema.GroupVersionResource{Group: "karpenter.sh", Version: "v1", Resource: "nodepools"}
+
+// limitWarn is the share of a NodePool limit in use that is reported.
+const limitWarn = 0.9
+
+// nodePoolLimits reports NodePools close to spec.limits. Replacement nodes count
+// against the limits, so drift replacement can stall there.
+func nodePoolLimits(ctx context.Context, sc *ScanContext) ([]Finding, error) {
+	list, err := sc.KubeClient.Dynamic.Resource(nodePoolGVR).List(ctx, metav1.ListOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil // Karpenter v1 CRD not installed
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list nodepools: %w", err)
+	}
+	var findings []Finding
+	for _, item := range list.Items {
+		limits, _, _ := unstructured.NestedMap(item.Object, "spec", "limits")
+		used, _, _ := unstructured.NestedMap(item.Object, "status", "resources")
+		for _, name := range slices.Sorted(maps.Keys(limits)) {
+			limit, err := resource.ParseQuantity(fmt.Sprint(limits[name]))
+			if err != nil || limit.IsZero() || used[name] == nil {
+				continue
+			}
+			usage, err := resource.ParseQuantity(fmt.Sprint(used[name]))
+			if err != nil {
+				continue
+			}
+			ratio := usage.AsApproximateFloat64() / limit.AsApproximateFloat64()
+			if ratio < limitWarn {
+				continue
+			}
+			findings = append(findings, Finding{
+				Severity:    SeverityMedium,
+				Resource:    "NodePool/" + item.GetName(),
+				Message:     fmt.Sprintf("%s in use %s of limit %s (%.0f%%); drift replacement may stall", name, fmt.Sprint(used[name]), fmt.Sprint(limits[name]), ratio*100),
+				Remediation: "Raise spec.limits before the upgrade so replacement nodes can launch.",
+			})
+		}
+	}
+	return findings, nil
 }
 
 var ec2NodeClassGVR = schema.GroupVersionResource{Group: "karpenter.k8s.aws", Version: "v1", Resource: "ec2nodeclasses"}

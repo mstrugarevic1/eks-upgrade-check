@@ -37,9 +37,9 @@ func newSC(objs ...runtime.Object) *ScanContext {
 	}
 }
 
-// newDynamic returns a fake dynamic client that knows the EC2NodeClass list kind.
+// newDynamic returns a fake dynamic client that knows the Karpenter list kinds.
 func newDynamic(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
-	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{ec2NodeClassGVR: "EC2NodeClassList"}, objs...)
+	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{ec2NodeClassGVR: "EC2NodeClassList", nodePoolGVR: "NodePoolList"}, objs...)
 }
 
 func run(t *testing.T, c CheckRunner, sc *ScanContext) *CheckResult {

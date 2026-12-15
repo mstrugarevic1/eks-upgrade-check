@@ -422,6 +422,35 @@ func TestEC2NodeClasses(t *testing.T) {
 	}
 }
 
+func TestNodePoolLimits(t *testing.T) {
+	nodePool := func(name string, limits, used map[string]any) runtime.Object {
+		spec := map[string]any{}
+		if limits != nil {
+			spec["limits"] = limits
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "karpenter.sh/v1",
+			"kind":       "NodePool",
+			"metadata":   map[string]any{"name": name},
+			"spec":       spec,
+			"status":     map[string]any{"resources": used},
+		}}
+	}
+	sc := newSC()
+	sc.KubeClient.Dynamic = newDynamic(
+		nodePool("full", map[string]any{"cpu": "1000", "memory": "1000Gi"}, map[string]any{"cpu": "950", "memory": "100Gi"}),
+		nodePool("half", map[string]any{"cpu": "1000"}, map[string]any{"cpu": "500"}),
+		nodePool("unlimited", nil, map[string]any{"cpu": "5000"}),
+	)
+	findings, err := nodePoolLimits(context.Background(), sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 1 || findings[0].Resource != "NodePool/full" || findings[0].Message != "cpu in use 950 of limit 1000 (95%); drift replacement may stall" {
+		t.Fatalf("unexpected findings: %+v", findings)
+	}
+}
+
 func TestImageTag(t *testing.T) {
 	for in, want := range map[string]string{
 		"registry:5000/karpenter/controller:1.2.0@sha256:x": "1.2.0",
