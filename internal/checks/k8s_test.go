@@ -149,6 +149,50 @@ func TestNodesCheck(t *testing.T) {
 	wantStatus(t, run(t, NodesCheck{}, newSC(node("a", "v1.26.1-eks-1", true))), StatusBlock)
 }
 
+func TestPinnedWorkloads(t *testing.T) {
+	deploy := func(name string, spec corev1.PodSpec) *appsv1.Deployment {
+		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "app"}, Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: spec}}}
+	}
+	required := func(key string, values ...string) *corev1.Affinity {
+		return &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+			NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: key, Operator: corev1.NodeSelectorOpIn, Values: values}}}},
+		}}}
+	}
+	preferred := &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{
+		Weight: 1, Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: hostnameLabel, Operator: corev1.NodeSelectorOpIn, Values: []string{"ip-1"}}}},
+	}}}}
+
+	sc := newSC(
+		deploy("by-selector", corev1.PodSpec{NodeSelector: map[string]string{hostnameLabel: "ip-1"}}),
+		deploy("by-affinity", corev1.PodSpec{Affinity: required(hostnameLabel, "ip-2")}),
+		deploy("by-nodename", corev1.PodSpec{NodeName: "ip-3"}),
+		deploy("ng-a", corev1.PodSpec{NodeSelector: map[string]string{nodegroupLabel: "ng1"}}),
+		deploy("ng-b", corev1.PodSpec{NodeSelector: map[string]string{nodegroupLabel: "ng1"}, Affinity: required(nodegroupLabel, "ng1")}),
+		deploy("preferred", corev1.PodSpec{Affinity: preferred}),
+	)
+	findings, err := pinnedWorkloads(context.Background(), sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var high []string
+	var plan []Finding
+	for _, f := range findings {
+		if f.Severity == SeverityHigh {
+			high = append(high, f.Resource)
+		}
+		if f.Plan {
+			plan = append(plan, f)
+		}
+	}
+	slices.Sort(high)
+	if !slices.Equal(high, []string{"Deployment/by-affinity", "Deployment/by-nodename", "Deployment/by-selector"}) {
+		t.Fatalf("hostname pins: got %v", high)
+	}
+	if len(plan) != 1 || plan[0].Resource != "Node group ng1" || !strings.HasPrefix(plan[0].Message, "2 workloads") {
+		t.Fatalf("node group pins: got %+v", plan)
+	}
+}
+
 func TestPDBCheck(t *testing.T) {
 	pdb := func(allowed int32) *policyv1.PodDisruptionBudget {
 		return &policyv1.PodDisruptionBudget{
