@@ -20,6 +20,9 @@ func sampleReports() []*engine.Report {
 				{Severity: checks.SeverityBlock, Resource: "PodDisruptionBudget/<redis>", Namespace: "cache", Message: "allows 0 disruptions", Remediation: "Relax the PDB."},
 			}},
 			{Name: "target", Title: "Target Version", Status: checks.StatusPass, Weight: 5},
+			{Name: "addons", Title: "EKS Add-on Compatibility", Status: checks.StatusPass, Weight: 10, Findings: []checks.Finding{
+				{Severity: checks.SeverityInfo, Resource: "Add-on vpc-cni", Message: "v1.18.3-eksbuild.1 → v1.19.2-eksbuild.1 (default for 1.30)", Plan: true},
+			}},
 			{Name: "fargate", Title: "Fargate Profiles", Status: checks.StatusSkip, Message: "no Fargate profiles found"},
 		},
 	}
@@ -30,7 +33,7 @@ func sampleReports() []*engine.Report {
 func TestTerminal(t *testing.T) {
 	var b bytes.Buffer
 	Terminal(&b, sampleReports())
-	for _, want := range []string{"PDB Drain Blockers", "NOT READY", "Relax the PDB.", "Scan failed: connect to cluster: refused"} {
+	for _, want := range []string{"PDB Drain Blockers", "NOT READY", "Relax the PDB.", "Scan failed: connect to cluster: refused", "Upgrade plan", "v1.19.2-eksbuild.1 (default for 1.30)"} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("terminal output missing %q", want)
 		}

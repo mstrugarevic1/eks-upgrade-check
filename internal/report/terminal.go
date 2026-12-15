@@ -83,6 +83,9 @@ func terminalOne(w io.Writer, r *engine.Report) {
 			continue
 		}
 		for _, f := range res.Findings {
+			if f.Plan {
+				continue
+			}
 			fmt.Fprintln(w)
 			fmt.Fprintf(w, "  %s %s\n", severityColor(f.Severity).Sprintf("%-7s", f.Severity), f.Resource)
 			if f.Namespace != "" {
@@ -95,6 +98,8 @@ func terminalOne(w io.Writer, r *engine.Report) {
 		}
 	}
 
+	upgradePlan(w, sorted)
+
 	fmt.Fprintln(w)
 	verdict, vc := "READY", readyBG
 	if !r.Ready {
@@ -105,6 +110,29 @@ func terminalOne(w io.Writer, r *engine.Report) {
 		engine.Count(r.Results, checks.StatusPass), engine.Count(r.Results, checks.StatusSkip),
 		engine.Count(r.Results, checks.StatusError))
 	fmt.Fprintf(w, "  Score: %d/100  %s\n  %s\n  %s\n", r.Score, vc.Sprintf(" %s ", verdict), counts, advice(r))
+}
+
+// upgradePlan lists the recommendations. They do not affect the score.
+func upgradePlan(w io.Writer, results []*checks.CheckResult) {
+	var plan []checks.Finding
+	for _, res := range results {
+		for _, f := range res.Findings {
+			if f.Plan {
+				plan = append(plan, f)
+			}
+		}
+	}
+	if len(plan) == 0 {
+		return
+	}
+	title := "── Upgrade plan "
+	fmt.Fprintf(w, "\n%s\n\n", bold.Sprint(title+strings.Repeat("─", boxWidth-utf8.RuneCountInString(title))))
+	for _, f := range plan {
+		fmt.Fprintf(w, "  %s\n          %s\n", f.Resource, f.Message)
+		if f.Remediation != "" {
+			fmt.Fprintf(w, "          → %s\n", f.Remediation)
+		}
+	}
 }
 
 func advice(r *engine.Report) string {

@@ -90,6 +90,7 @@ type Finding struct {
 	Namespace   string   `json:"namespace,omitempty"`
 	Message     string   `json:"message"`
 	Remediation string   `json:"remediation,omitempty"`
+	Plan        bool     `json:"upgrade_plan,omitempty"` // INFO recommendation for the upgrade plan
 }
 
 // All returns every check in the order they are registered.

@@ -24,6 +24,7 @@ type fakeEKS struct {
 	insights      []ekstypes.InsightSummary
 	addonVersion  string
 	compatible    []string
+	defaultAddon  string
 	subnets       []string
 	nodeSubnets   []string
 	fargateStatus ekstypes.FargateProfileStatus
@@ -61,7 +62,9 @@ func (f *fakeEKS) DescribeAddon(_ context.Context, in *eks.DescribeAddonInput, _
 func (f *fakeEKS) DescribeAddonVersions(context.Context, *eks.DescribeAddonVersionsInput, ...func(*eks.Options)) (*eks.DescribeAddonVersionsOutput, error) {
 	var vs []ekstypes.AddonVersionInfo
 	for _, v := range f.compatible {
-		vs = append(vs, ekstypes.AddonVersionInfo{AddonVersion: awssdk.String(v)})
+		vs = append(vs, ekstypes.AddonVersionInfo{AddonVersion: awssdk.String(v), Compatibilities: []ekstypes.Compatibility{
+			{ClusterVersion: awssdk.String("1.30"), DefaultVersion: v == f.defaultAddon},
+		}})
 	}
 	return &eks.DescribeAddonVersionsOutput{Addons: []ekstypes.AddonInfo{{AddonVersions: vs}}}, nil
 }
@@ -148,11 +151,20 @@ func TestInsightsCheck(t *testing.T) {
 }
 
 func TestAddonsCheck(t *testing.T) {
-	e := &fakeEKS{addonVersion: "v1.15.0-eksbuild.1", compatible: []string{"v1.18.0-eksbuild.1", "v1.15.0-eksbuild.1"}}
-	wantStatus(t, run(t, AddonsCheck{}, eksSC(e, nil)), StatusPass)
+	e := &fakeEKS{addonVersion: "v1.15.0-eksbuild.1", compatible: []string{"v1.18.0-eksbuild.1", "v1.19.1-eksbuild.2", "v1.15.0-eksbuild.1"}, defaultAddon: "v1.18.0-eksbuild.1"}
+	r := run(t, AddonsCheck{}, eksSC(e, nil))
+	wantStatus(t, r, StatusPass)
+	want := "v1.15.0-eksbuild.1 → v1.18.0-eksbuild.1 (default for 1.30); latest compatible v1.19.1-eksbuild.2"
+	if len(r.Findings) != 1 || !r.Findings[0].Plan || r.Findings[0].Message != want {
+		t.Fatalf("compatible: unexpected findings: %+v", r.Findings)
+	}
 
 	e.compatible = []string{"v1.18.0-eksbuild.1"}
-	wantStatus(t, run(t, AddonsCheck{}, eksSC(e, nil)), StatusWarn)
+	r = run(t, AddonsCheck{}, eksSC(e, nil))
+	wantStatus(t, r, StatusWarn)
+	if len(r.Findings) != 2 || r.Findings[0].Severity != SeverityInfo || r.Findings[1].Severity != SeverityHigh {
+		t.Fatalf("incompatible: unexpected findings: %+v", r.Findings)
+	}
 }
 
 func TestSubnetsCheck(t *testing.T) {

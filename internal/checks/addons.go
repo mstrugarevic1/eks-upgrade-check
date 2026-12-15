@@ -8,6 +8,7 @@ import (
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
 	ekstypes "github.com/aws/aws-sdk-go-v2/service/eks/types"
+	"k8s.io/apimachinery/pkg/util/version"
 
 	"github.com/mstrugarevic1/eks-upgrade-check/internal/catalog"
 )
@@ -46,6 +47,7 @@ func (AddonsCheck) Run(ctx context.Context, sc *ScanContext) (*CheckResult, erro
 		if err != nil {
 			return nil, err
 		}
+		findings = append(findings, Finding{Severity: SeverityInfo, Resource: "Add-on " + name, Message: addonPlan(current, def, newestVersion(compatible), target), Plan: true})
 		if !slices.Contains(compatible, current) {
 			findings = append(findings, Finding{
 				Severity:    SeverityHigh,
@@ -93,4 +95,38 @@ func compatibleAddonVersions(ctx context.Context, api eks.DescribeAddonVersionsA
 		}
 	}
 	return versions, def, nil
+}
+
+// addonPlan describes the version an add-on should run on the target version.
+func addonPlan(current, def, latest, target string) string {
+	switch {
+	case def == "" && latest == "":
+		return current + ": no compatible versions listed for " + target
+	case def == "":
+		return fmt.Sprintf("%s → %s (latest compatible with %s)", current, latest, target)
+	}
+	msg := fmt.Sprintf("%s → %s (default for %s)", current, def, target)
+	if current == def {
+		msg = fmt.Sprintf("%s (default for %s)", current, target)
+	}
+	if latest != "" && latest != def {
+		msg += "; latest compatible " + latest
+	}
+	return msg
+}
+
+// newestVersion returns the highest semantic version, such as v1.19.2-eksbuild.1.
+func newestVersion(vs []string) string {
+	var best *version.Version
+	newest := ""
+	for _, s := range vs {
+		v, err := version.ParseSemantic(s)
+		if err != nil {
+			continue
+		}
+		if best == nil || v.GreaterThan(best) {
+			best, newest = v, s
+		}
+	}
+	return newest
 }

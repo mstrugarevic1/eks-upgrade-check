@@ -41,6 +41,8 @@ Kubernetes: version support, target version, deprecated APIs, node kubelet skew 
 
 EKS (`--provider=eks`): Upgrade Insights, add-on compatibility, subnet IPs and ENI quota, Karpenter version, Fargate profiles.
 
+The terminal report ends with an "Upgrade plan" section: the version each managed add-on should run on the target version. These recommendations do not affect the score or exit code.
+
 Deprecated APIs and the Karpenter matrix are in [catalog/deprecations.yaml](catalog/deprecations.yaml), maintained by hand. EKS support dates and available versions come from `eks:DescribeClusterVersions`. Without `--provider=eks`, the latest release is read from `https://dl.k8s.io/release/stable.txt`; if that request fails, the scan continues without it.
 
 ## Exit codes
