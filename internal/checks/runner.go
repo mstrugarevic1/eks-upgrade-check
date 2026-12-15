@@ -100,7 +100,7 @@ func All() []CheckRunner {
 		TargetCheck{meta{"target", "Target Version", "k8s", 5}},
 		APIsCheck{meta{"apis", "Deprecated APIs", "k8s", 20}},
 		NodesCheck{meta{"nodes", "Node Readiness", "k8s", 15}},
-		PDBCheck{meta{"pdb", "PDB Drain Blockers", "k8s", 10}},
+		PDBCheck{meta{"pdb", "Drain Blockers", "k8s", 10}},
 		WorkloadsCheck{meta{"workloads", "Workload Health", "k8s", 10}, time.Now},
 		WebhooksCheck{meta{"webhooks", "Webhooks", "k8s", 5}},
 		InsightsCheck{meta{"insights", "EKS Upgrade Insights", "eks", 10}},

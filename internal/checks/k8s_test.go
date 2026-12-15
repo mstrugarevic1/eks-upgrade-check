@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,6 +159,55 @@ func TestPDBCheck(t *testing.T) {
 	}
 	wantStatus(t, run(t, PDBCheck{}, newSC(pdb(1))), StatusPass)
 	wantStatus(t, run(t, PDBCheck{}, newSC(pdb(0))), StatusBlock)
+}
+
+func TestDrainRisks(t *testing.T) {
+	app := map[string]string{"app": "web"}
+	owned := []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "web-1"}}
+	pdb := func(name string, allowed int32) *policyv1.PodDisruptionBudget {
+		return &policyv1.PodDisruptionBudget{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "app"},
+			Spec:       policyv1.PodDisruptionBudgetSpec{Selector: &metav1.LabelSelector{MatchLabels: app}},
+			Status:     policyv1.PodDisruptionBudgetStatus{ExpectedPods: 2, CurrentHealthy: 2, DisruptionsAllowed: allowed},
+		}
+	}
+	pod := func(name string, l map[string]string, owners []metav1.OwnerReference) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "app", Labels: l, OwnerReferences: owners}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	}
+	deploy := func(name string, replicas int32, l map[string]string) *appsv1.Deployment {
+		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "app"}, Spec: appsv1.DeploymentSpec{
+			Replicas: ptr(replicas), Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: l}},
+		}}
+	}
+
+	// Two PDBs on the same pods: BLOCK per pod.
+	r := run(t, PDBCheck{}, newSC(pdb("a", 1), pdb("b", 1), pod("web-x", app, owned), deploy("web", 2, app)))
+	wantStatus(t, r, StatusBlock)
+	if len(r.Findings) != 1 || !strings.Contains(r.Findings[0].Message, "covered by 2 PodDisruptionBudgets (a, b)") {
+		t.Fatalf("multiple PDBs: unexpected findings: %+v", r.Findings)
+	}
+
+	// Bare pod: MEDIUM. DaemonSet and mirror pods are ignored.
+	ds := pod("node-agent", nil, []metav1.OwnerReference{{Kind: "DaemonSet", Name: "agent"}})
+	mirror := pod("kube-proxy-x", nil, nil)
+	mirror.Annotations = map[string]string{corev1.MirrorPodAnnotationKey: "x"}
+	r = run(t, PDBCheck{}, newSC(pod("debug", nil, nil), ds, mirror))
+	wantStatus(t, r, StatusWarn)
+	if len(r.Findings) != 1 || r.Findings[0].Resource != "Pod/debug" {
+		t.Fatalf("bare pod: unexpected findings: %+v", r.Findings)
+	}
+
+	// Single replica: INFO in the plan, unless a blocking PDB already reports it.
+	r = run(t, PDBCheck{}, newSC(deploy("solo", 1, map[string]string{"app": "solo"}), deploy("web", 1, app), pdb("web", 0)))
+	var plan []string
+	for _, f := range r.Findings {
+		if f.Plan {
+			plan = append(plan, f.Resource)
+		}
+	}
+	if !slices.Equal(plan, []string{"Deployment/solo"}) {
+		t.Fatalf("single replica: plan %v, findings %+v", plan, r.Findings)
+	}
 }
 
 func TestWorkloadsCheck(t *testing.T) {

@@ -47,7 +47,7 @@ With `--provider=eks`, the cluster name and region are read from the kubeconfig.
 | APIs | Deprecated and removed APIs still in use, fail-closed validating and mutating webhooks with no ready endpoints |
 | Worker nodes | Kubelet version skew, NotReady and cordoned nodes, recommended AMI release per managed node group, Karpenter version and EC2NodeClass AMI selection, Fargate profiles |
 | Add-ons | Managed add-on compatibility with the target version, self-managed coredns, kube-proxy and aws-node |
-| Workloads and drain | PDBs that block node drains, unavailable deployments, crashlooping and pending pods |
+| Workloads and drain | PDBs that block node drains, pods covered by several PDBs, pods without a controller, single-replica workloads, unavailable deployments, crashlooping and pending pods |
 | Capacity | Free IPs in cluster and node subnets, ENI quota |
 
 EKS-only checks (Upgrade Insights, add-ons, AMIs, subnets, Karpenter, Fargate) run with `--provider=eks`.
@@ -67,7 +67,7 @@ The tool uses your kubeconfig identity and AWS credentials as they are. For CI, 
 | API group | Resources | Verbs |
 |-----------|-----------|-------|
 | core | nodes, pods, namespaces | get, list |
-| apps | deployments, daemonsets | get, list |
+| apps | deployments, daemonsets, statefulsets | get, list |
 | policy | poddisruptionbudgets | get, list |
 | admissionregistration.k8s.io | validatingwebhookconfigurations, mutatingwebhookconfigurations | get, list |
 | discovery.k8s.io | endpointslices | get, list |
