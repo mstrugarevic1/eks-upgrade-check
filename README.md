@@ -16,7 +16,7 @@ It has not been tested against a real EKS cluster yet. It is verified only with 
 
 ![Terminal output mockup](docs/screenshot.png)
 
-*Mockup of the terminal output. Not a scan of a real cluster.*
+*Terminal output rendered from sample data. Not a scan of a real cluster.*
 
 ## Install
 
