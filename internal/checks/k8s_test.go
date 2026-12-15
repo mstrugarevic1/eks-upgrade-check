@@ -193,6 +193,32 @@ func TestPinnedWorkloads(t *testing.T) {
 	}
 }
 
+func TestStuckTerminating(t *testing.T) {
+	c := WorkloadsCheck{now: fixedNow}
+	old := metav1.NewTime(testNow.Add(-2 * time.Hour))
+	recent := metav1.NewTime(testNow.Add(-time.Minute))
+	ns := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{Name: "old-app", DeletionTimestamp: &old, Finalizers: []string{"x"}},
+		Status: corev1.NamespaceStatus{Phase: corev1.NamespaceTerminating, Conditions: []corev1.NamespaceCondition{
+			{Type: corev1.NamespaceFinalizersRemaining, Status: corev1.ConditionTrue, Message: "Some content in the namespace has finalizers remaining: example.com/cleanup in 1 resource instances"},
+		}},
+	}
+	stuck := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "stuck", Namespace: "app", DeletionTimestamp: &old, Finalizers: []string{"example.com/cleanup"}}, Spec: corev1.PodSpec{NodeName: "ip-1"}}
+	fresh := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "fresh", Namespace: "app", DeletionTimestamp: &recent, Finalizers: []string{"x"}}, Status: corev1.PodStatus{Phase: corev1.PodPending}}
+
+	r := run(t, c, newSC(ns, stuck, fresh))
+	wantStatus(t, r, StatusWarn)
+	got := map[string]string{}
+	for _, f := range r.Findings {
+		got[f.Resource] = f.Message
+	}
+	if len(got) != 2 ||
+		got["Pod/stuck"] != "Terminating for 2h0m0s on node ip-1; finalizers: example.com/cleanup" ||
+		!strings.Contains(got["Namespace/old-app"], "finalizers remaining: example.com/cleanup") {
+		t.Fatalf("unexpected findings: %+v", r.Findings)
+	}
+}
+
 func TestPDBCheck(t *testing.T) {
 	pdb := func(allowed int32) *policyv1.PodDisruptionBudget {
 		return &policyv1.PodDisruptionBudget{

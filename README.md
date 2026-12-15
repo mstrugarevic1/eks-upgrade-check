@@ -47,7 +47,7 @@ With `--provider=eks`, the cluster name and region are read from the kubeconfig.
 | APIs | Deprecated and removed APIs still in use, fail-closed validating and mutating webhooks with no ready endpoints |
 | Worker nodes | Kubelet version skew, NotReady and cordoned nodes, workloads pinned to a hostname or node group, recommended AMI release per managed node group, Karpenter version and EC2NodeClass AMI selection, Fargate profiles |
 | Add-ons | Managed add-on compatibility with the target version, self-managed coredns, kube-proxy and aws-node |
-| Workloads and drain | PDBs that block node drains, pods covered by several PDBs, pods without a controller, single-replica workloads, unavailable deployments, crashlooping and pending pods |
+| Workloads and drain | PDBs that block node drains, pods covered by several PDBs, pods without a controller, single-replica workloads, unavailable deployments, crashlooping and pending pods, namespaces and pods stuck in Terminating |
 | Capacity | Free IPs in cluster and node subnets, ENI quota |
 
 EKS-only checks (Upgrade Insights, add-ons, AMIs, subnets, Karpenter, Fargate) run with `--provider=eks`.
