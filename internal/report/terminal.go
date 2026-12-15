@@ -128,7 +128,11 @@ func upgradePlan(w io.Writer, results []*checks.CheckResult) {
 	title := "── Upgrade plan "
 	fmt.Fprintf(w, "\n%s\n\n", bold.Sprint(title+strings.Repeat("─", boxWidth-utf8.RuneCountInString(title))))
 	for _, f := range plan {
-		fmt.Fprintf(w, "  %s\n          %s\n", f.Resource, f.Message)
+		fmt.Fprintf(w, "  %s\n", f.Resource)
+		if f.Namespace != "" {
+			fmt.Fprintf(w, "          namespace: %s\n", f.Namespace)
+		}
+		fmt.Fprintf(w, "          %s\n", f.Message)
 		if f.Remediation != "" {
 			fmt.Fprintf(w, "          → %s\n", f.Remediation)
 		}
