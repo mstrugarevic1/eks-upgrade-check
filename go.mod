@@ -8,6 +8,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/ec2 v1.355.0
 	github.com/aws/aws-sdk-go-v2/service/eks v1.108.0
 	github.com/aws/aws-sdk-go-v2/service/servicequotas v1.45.0
+	github.com/aws/aws-sdk-go-v2/service/ssm v1.86.0
 	github.com/fatih/color v1.19.0
 	github.com/spf13/cobra v1.10.2
 	k8s.io/api v0.37.4

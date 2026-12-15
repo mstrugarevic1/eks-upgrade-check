@@ -15,6 +15,8 @@ import (
 	ekstypes "github.com/aws/aws-sdk-go-v2/service/eks/types"
 	"github.com/aws/aws-sdk-go-v2/service/servicequotas"
 	sqtypes "github.com/aws/aws-sdk-go-v2/service/servicequotas/types"
+	"github.com/aws/aws-sdk-go-v2/service/ssm"
+	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -37,6 +39,7 @@ type fakeEKS struct {
 	fargateStatus ekstypes.FargateProfileStatus
 	noFargate     bool
 	versions      []string
+	amiType       ekstypes.AMITypes
 }
 
 func (f *fakeEKS) DescribeClusterVersions(context.Context, *eks.DescribeClusterVersionsInput, ...func(*eks.Options)) (*eks.DescribeClusterVersionsOutput, error) {
@@ -85,7 +88,7 @@ func (f *fakeEKS) ListNodegroups(context.Context, *eks.ListNodegroupsInput, ...f
 }
 
 func (f *fakeEKS) DescribeNodegroup(context.Context, *eks.DescribeNodegroupInput, ...func(*eks.Options)) (*eks.DescribeNodegroupOutput, error) {
-	return &eks.DescribeNodegroupOutput{Nodegroup: &ekstypes.Nodegroup{Subnets: f.nodeSubnets}}, nil
+	return &eks.DescribeNodegroupOutput{Nodegroup: &ekstypes.Nodegroup{Subnets: f.nodeSubnets, AmiType: f.amiType, ReleaseVersion: awssdk.String("1.29.10-20261101")}}, nil
 }
 
 func (f *fakeEKS) ListFargateProfiles(context.Context, *eks.ListFargateProfilesInput, ...func(*eks.Options)) (*eks.ListFargateProfilesOutput, error) {
@@ -131,7 +134,7 @@ func eksSC(e *fakeEKS, c *fakeEC2) *ScanContext {
 }
 
 func TestEKSChecksSkipWithoutProvider(t *testing.T) {
-	for _, c := range []CheckRunner{InsightsCheck{}, AddonsCheck{}, SubnetsCheck{}, FargateCheck{}} {
+	for _, c := range []CheckRunner{InsightsCheck{}, AddonsCheck{}, AMIsCheck{}, SubnetsCheck{}, FargateCheck{}} {
 		wantStatus(t, run(t, c, newSC()), StatusSkip)
 	}
 }
@@ -203,6 +206,52 @@ func TestSelfManagedAddons(t *testing.T) {
 		if len(r.Findings) != 2 || r.Findings[1].Severity != tc.want || !strings.Contains(r.Findings[1].Resource, "coredns") {
 			t.Fatalf("tag %s: unexpected findings: %+v", tc.tag, r.Findings)
 		}
+	}
+}
+
+type fakeSSM map[string]string
+
+func (f fakeSSM) GetParameter(_ context.Context, in *ssm.GetParameterInput, _ ...func(*ssm.Options)) (*ssm.GetParameterOutput, error) {
+	v, ok := f[*in.Name]
+	if !ok {
+		return nil, &ssmtypes.ParameterNotFound{}
+	}
+	return &ssm.GetParameterOutput{Parameter: &ssmtypes.Parameter{Value: &v}}, nil
+}
+
+func TestAMIsCheck(t *testing.T) {
+	params := fakeSSM{
+		"/aws/service/eks/optimized-ami/1.30/amazon-linux-2023/x86_64/standard/recommended/release_version": "1.30.8-20261205",
+		"/aws/service/bottlerocket/aws-k8s-1.30/arm64/latest/image_version":                                 "1.30.0-abc123",
+	}
+	for _, tc := range []struct {
+		ami     ekstypes.AMITypes
+		status  Status
+		message string
+	}{
+		{ekstypes.AMITypesAl2023X8664Standard, StatusPass, "AL2023_x86_64_STANDARD 1.29.10-20261101 → 1.30.8-20261205"},
+		{ekstypes.AMITypesBottlerocketArm64, StatusPass, "BOTTLEROCKET_ARM_64 1.29.10-20261101 → 1.30.0-abc123"},
+		{ekstypes.AMITypesAl2X8664, StatusWarn, "no AL2_x86_64 release published for Kubernetes 1.30"},
+		{ekstypes.AMITypesCustom, StatusPass, "custom AMI"},
+	} {
+		sc := eksSC(&fakeEKS{amiType: tc.ami}, nil)
+		sc.AWSClient.SSM = params
+		r := run(t, AMIsCheck{}, sc)
+		wantStatus(t, r, tc.status)
+		if len(r.Findings) != 1 || r.Findings[0].Message != tc.message || r.Findings[0].Resource != "Node group ng1" {
+			t.Fatalf("%s: unexpected findings: %+v", tc.ami, r.Findings)
+		}
+	}
+
+	sc := eksSC(&fakeEKS{amiType: ekstypes.AMITypesAl2023X8664Standard}, nil)
+	sc.AWSClient.SSM = params
+	sc.KubeClient.Clientset = kubefake.NewClientset(
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "self", Labels: map[string]string{}}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "managed", Labels: map[string]string{"eks.amazonaws.com/nodegroup": "ng1"}}},
+	)
+	r := run(t, AMIsCheck{}, sc)
+	if len(r.Findings) != 2 || r.Findings[1].Message != "1 not in a managed node group, Karpenter or Fargate" {
+		t.Fatalf("self-managed nodes: unexpected findings: %+v", r.Findings)
 	}
 }
 

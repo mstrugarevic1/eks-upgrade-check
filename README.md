@@ -39,9 +39,9 @@ With `--provider=eks`, the cluster name and region are read from the kubeconfig.
 
 Kubernetes: version support, target version, deprecated APIs, node kubelet skew and health, PDB drain blockers, workload health, fail-closed validating and mutating webhooks.
 
-EKS (`--provider=eks`): Upgrade Insights, add-on compatibility (managed and self-managed coredns, kube-proxy, aws-node), subnet IPs and ENI quota, Karpenter version, Fargate profiles.
+EKS (`--provider=eks`): Upgrade Insights, add-on compatibility (managed and self-managed coredns, kube-proxy, aws-node), node group AMI releases, subnet IPs and ENI quota, Karpenter version, Fargate profiles.
 
-The terminal report ends with an "Upgrade plan" section: the version each managed add-on should run on the target version. These recommendations do not affect the score or exit code.
+The terminal report ends with an "Upgrade plan" section: the version each managed add-on should run on the target version and the recommended AMI release for each managed node group. These recommendations do not affect the score or exit code.
 
 Deprecated APIs and the Karpenter matrix are in [catalog/deprecations.yaml](catalog/deprecations.yaml), maintained by hand. EKS support dates and available versions come from `eks:DescribeClusterVersions`. Without `--provider=eks`, the latest release is read from `https://dl.k8s.io/release/stable.txt`; if that request fails, the scan continues without it.
 
@@ -63,7 +63,7 @@ The tool uses your kubeconfig identity and AWS credentials as they are. For CI, 
 | catalog API groups | resources from `catalog/deprecations.yaml` | list |
 | non-resource | /version, /metrics, /api, /apis | get |
 
-EKS checks need the IAM actions `eks:Describe*`, `eks:List*`, `ec2:DescribeSubnets`, `ec2:DescribeNetworkInterfaces` and `servicequotas:GetServiceQuota`.
+EKS checks need the IAM actions `eks:Describe*`, `eks:List*`, `ec2:DescribeSubnets`, `ec2:DescribeNetworkInterfaces`, `servicequotas:GetServiceQuota` and `ssm:GetParameter` on `arn:aws:ssm:*::parameter/aws/service/*` (public AMI parameters).
 
 A container image can be built with `docker build -t eks-upgrade-check .`
 

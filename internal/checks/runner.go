@@ -105,6 +105,7 @@ func All() []CheckRunner {
 		WebhooksCheck{meta{"webhooks", "Webhooks", "k8s", 5}},
 		InsightsCheck{meta{"insights", "EKS Upgrade Insights", "eks", 10}},
 		AddonsCheck{meta{"addons", "EKS Add-on Compatibility", "eks", 10}},
+		AMIsCheck{meta{"amis", "Node AMI Releases", "eks", 5}},
 		SubnetsCheck{meta{"subnets", "Subnet Capacity", "eks", 5}},
 		KarpenterCheck{meta{"karpenter", "Karpenter Compatibility", "eks", 5}},
 		FargateCheck{meta{"fargate", "Fargate Profiles", "eks", 5}},

@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
 	"github.com/aws/aws-sdk-go-v2/service/servicequotas"
+	"github.com/aws/aws-sdk-go-v2/service/ssm"
 )
 
 // EKSAPI is the subset of the EKS API used by the checks.
@@ -39,11 +40,17 @@ type QuotasAPI interface {
 	GetServiceQuota(context.Context, *servicequotas.GetServiceQuotaInput, ...func(*servicequotas.Options)) (*servicequotas.GetServiceQuotaOutput, error)
 }
 
+// SSMAPI is the subset of the SSM API used by the checks (public parameters only).
+type SSMAPI interface {
+	GetParameter(context.Context, *ssm.GetParameterInput, ...func(*ssm.Options)) (*ssm.GetParameterOutput, error)
+}
+
 // Client holds read-only AWS access for one EKS cluster.
 type Client struct {
 	EKS         EKSAPI
 	EC2         EC2API
 	Quotas      QuotasAPI
+	SSM         SSMAPI
 	ClusterName string
 	Region      string
 }
@@ -58,6 +65,7 @@ func New(ctx context.Context, clusterName, region string) (*Client, error) {
 		EKS:         eks.NewFromConfig(cfg),
 		EC2:         ec2.NewFromConfig(cfg),
 		Quotas:      servicequotas.NewFromConfig(cfg),
+		SSM:         ssm.NewFromConfig(cfg),
 		ClusterName: clusterName,
 		Region:      region,
 	}, nil
