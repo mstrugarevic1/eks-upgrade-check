@@ -28,6 +28,9 @@ rules:
   - apiGroups: [discovery.k8s.io]
     resources: [endpointslices]
     verbs: [get, list]
+  - apiGroups: [karpenter.k8s.aws]
+    resources: [ec2nodeclasses]
+    verbs: [get, list]
   # Deprecated API annotation scan: resources from catalog/deprecations.yaml.
   - apiGroups: [batch, autoscaling, policy, node.k8s.io, flowcontrol.apiserver.k8s.io, storage.k8s.io, events.k8s.io, discovery.k8s.io]
     resources: [cronjobs, horizontalpodautoscalers, podsecuritypolicies, poddisruptionbudgets, runtimeclasses, flowschemas, prioritylevelconfigurations, csistoragecapacities, events, endpointslices]

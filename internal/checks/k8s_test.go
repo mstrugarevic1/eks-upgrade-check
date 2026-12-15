@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -13,12 +14,15 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/version"
 	fakediscovery "k8s.io/client-go/discovery/fake"
 	metafake "k8s.io/client-go/metadata/fake"
+	clienttesting "k8s.io/client-go/testing"
 )
 
 var testNow = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
@@ -253,6 +257,49 @@ func TestKarpenterCheck(t *testing.T) {
 	sc = newSC(karp("public.ecr.aws/karpenter/controller:1.0.5"))
 	sc.Provider = "eks"
 	wantStatus(t, run(t, KarpenterCheck{}, sc), StatusPass)
+}
+
+func TestEC2NodeClasses(t *testing.T) {
+	nodeClass := func(name string, terms ...map[string]any) runtime.Object {
+		var ts []any
+		for _, t := range terms {
+			ts = append(ts, t)
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "karpenter.k8s.aws/v1",
+			"kind":       "EC2NodeClass",
+			"metadata":   map[string]any{"name": name},
+			"spec":       map[string]any{"amiSelectorTerms": ts},
+		}}
+	}
+	sc := newSC()
+	sc.KubeClient.Dynamic = newDynamic(
+		nodeClass("latest", map[string]any{"alias": "al2023@latest"}),
+		nodeClass("pinned", map[string]any{"alias": "al2023@v20261101"}),
+		nodeClass("by-id", map[string]any{"id": "ami-0123"}),
+	)
+	findings, err := ec2NodeClasses(context.Background(), sc, "1.30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]Severity{}
+	for _, f := range findings {
+		got[f.Resource] = f.Severity
+	}
+	want := map[string]Severity{"EC2NodeClass/latest": SeverityInfo, "EC2NodeClass/pinned": SeverityMedium, "EC2NodeClass/by-id": SeverityMedium}
+	if !maps.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+
+	// CRD not installed: the API server returns 404.
+	dyn := newDynamic()
+	dyn.PrependReactor("list", "ec2nodeclasses", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewNotFound(ec2NodeClassGVR.GroupResource(), "")
+	})
+	sc.KubeClient.Dynamic = dyn
+	if findings, err := ec2NodeClasses(context.Background(), sc, "1.30"); err != nil || len(findings) != 0 {
+		t.Fatalf("missing CRD: got %v, %v", findings, err)
+	}
 }
 
 func TestImageTag(t *testing.T) {

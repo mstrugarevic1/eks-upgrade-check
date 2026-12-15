@@ -9,7 +9,9 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/version"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	metafake "k8s.io/client-go/metadata/fake"
 
@@ -24,6 +26,7 @@ func newSC(objs ...runtime.Object) *ScanContext {
 		KubeClient: &kube.Client{
 			Clientset: kubefake.NewClientset(objs...),
 			Metadata:  metafake.NewSimpleMetadataClient(scheme),
+			Dynamic:   newDynamic(),
 			RawGet: func(context.Context, string) ([]byte, error) {
 				return nil, errors.New("metrics not available in test")
 			},
@@ -32,6 +35,11 @@ func newSC(objs ...runtime.Object) *ScanContext {
 		TargetVersion:  version.MustParseMajorMinor("1.30"),
 		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
+}
+
+// newDynamic returns a fake dynamic client that knows the EC2NodeClass list kind.
+func newDynamic(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
+	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{ec2NodeClassGVR: "EC2NodeClassList"}, objs...)
 }
 
 func run(t *testing.T, c CheckRunner, sc *ScanContext) *CheckResult {

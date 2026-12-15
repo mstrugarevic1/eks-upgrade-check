@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/tools/clientcmd"
@@ -17,6 +18,7 @@ import (
 type Client struct {
 	Clientset kubernetes.Interface
 	Metadata  metadata.Interface
+	Dynamic   dynamic.Interface
 	// RawGet fetches a non-resource path such as /metrics.
 	RawGet func(ctx context.Context, path string) ([]byte, error)
 
@@ -61,10 +63,15 @@ func New(contextName string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	dyn, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
 	rest := cs.Discovery().RESTClient()
 	return &Client{
 		Clientset: cs,
 		Metadata:  md,
+		Dynamic:   dyn,
 		RawGet: func(ctx context.Context, path string) ([]byte, error) {
 			return rest.Get().AbsPath(path).DoRaw(ctx)
 		},
