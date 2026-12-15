@@ -3,6 +3,8 @@ package checks
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
@@ -26,6 +28,18 @@ type fakeEKS struct {
 	nodeSubnets   []string
 	fargateStatus ekstypes.FargateProfileStatus
 	noFargate     bool
+	versions      []string
+}
+
+func (f *fakeEKS) DescribeClusterVersions(context.Context, *eks.DescribeClusterVersionsInput, ...func(*eks.Options)) (*eks.DescribeClusterVersionsOutput, error) {
+	if f.versions == nil {
+		return nil, errors.New("access denied")
+	}
+	var out []ekstypes.ClusterVersionInformation
+	for _, v := range f.versions {
+		out = append(out, ekstypes.ClusterVersionInformation{ClusterVersion: awssdk.String(v)})
+	}
+	return &eks.DescribeClusterVersionsOutput{ClusterVersions: out}, nil
 }
 
 func (f *fakeEKS) ListInsights(context.Context, *eks.ListInsightsInput, ...func(*eks.Options)) (*eks.ListInsightsOutput, error) {
@@ -163,4 +177,32 @@ func TestFargateCheck(t *testing.T) {
 
 	e.fargateStatus = ekstypes.FargateProfileStatusCreateFailed
 	wantStatus(t, run(t, FargateCheck{}, eksSC(e, nil)), StatusWarn)
+}
+
+func TestLoadReleases(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/stable.txt" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte("v1.35.2\n"))
+	}))
+	defer srv.Close()
+	ctx := context.Background()
+
+	r := LoadReleases(ctx, newSC(), srv.URL+"/stable.txt")
+	if r.Err != nil || r.Latest.String() != "1.35" {
+		t.Fatalf("stable: got %v, %v", r.Latest, r.Err)
+	}
+	if r := LoadReleases(ctx, newSC(), srv.URL+"/missing"); r.Err == nil || r.Latest != nil {
+		t.Fatalf("want error for missing file, got %+v", r)
+	}
+
+	r = LoadReleases(ctx, eksSC(&fakeEKS{versions: []string{"1.32", "1.34", "1.33"}}, nil), "")
+	if r.Err != nil || r.Latest.String() != "1.34" || len(r.EKS) != 3 {
+		t.Fatalf("eks: got %+v", r)
+	}
+	if r := LoadReleases(ctx, eksSC(&fakeEKS{}, nil), ""); r.Err == nil {
+		t.Fatal("want error when DescribeClusterVersions fails")
+	}
 }

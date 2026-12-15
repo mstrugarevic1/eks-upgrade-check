@@ -180,6 +180,7 @@ func scanCluster(ctx context.Context, name string, o *scanOptions, logger *slog.
 		}
 	}
 
+	sc.Releases = checks.LoadReleases(ctx, sc, checks.StableURL)
 	rep.Results = engine.Run(ctx, sc, checks.All(), engine.Options{Workers: o.workers, CheckTimeout: o.checkTimeout})
 	return rep
 }

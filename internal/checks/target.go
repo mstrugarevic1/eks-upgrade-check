@@ -35,12 +35,16 @@ func (TargetCheck) Run(_ context.Context, sc *ScanContext) (*CheckResult, error)
 		})
 	}
 
-	if latest := version.MustParseMajorMinor(catalog.Default.Latest); tgt.GreaterThan(latest) {
+	if latest := sc.Releases.Latest; latest != nil && tgt.GreaterThan(latest) {
+		msg := "target is newer than the latest stable release (" + catalog.MinorKey(latest) + ")"
+		if sc.Provider == "eks" {
+			msg = "target is newer than the latest version on EKS (" + catalog.MinorKey(latest) + ")"
+		}
 		findings = append(findings, Finding{
 			Severity:    SeverityMedium,
 			Resource:    res,
-			Message:     "target is newer than the latest version in the catalog (" + catalog.Default.Latest + ")",
-			Remediation: "Verify the version is released and update the catalog.",
+			Message:     msg,
+			Remediation: "Verify the target version is released.",
 		})
 	}
 	return newResult(findings), nil

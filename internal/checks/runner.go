@@ -21,7 +21,8 @@ type ScanContext struct {
 	AWSError       error       // why AWSClient is nil when Provider is "eks"
 	CurrentVersion *version.Version
 	TargetVersion  *version.Version
-	Provider       string // "" or "eks"
+	Provider       string   // "" or "eks"
+	Releases       Releases // available versions, loaded once per scan
 	Logger         *slog.Logger
 }
 

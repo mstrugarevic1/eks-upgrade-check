@@ -2,10 +2,12 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
 
+	ekstypes "github.com/aws/aws-sdk-go-v2/service/eks/types"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -26,21 +28,51 @@ func fixedNow() time.Time { return testNow }
 func TestVersionCheck(t *testing.T) {
 	c := VersionCheck{meta{"version", "", "k8s", 15}, fixedNow}
 
-	sc := newSC() // 1.29: upstream EOL 2025-02-28
-	wantStatus(t, run(t, c, sc), StatusWarn)
+	sc := newSC() // 1.29
+	sc.Releases = Releases{Latest: version.MustParseMajorMinor("1.35")}
+	r := run(t, c, sc)
+	wantStatus(t, r, StatusPass)
+	if len(r.Findings) != 1 || r.Findings[0].Message != "6 minor versions behind 1.35 (latest stable release)" {
+		t.Fatalf("unexpected findings: %+v", r.Findings)
+	}
 
-	sc.Provider = "eks" // EKS 1.29 extended support ended 2026-03-23
-	wantStatus(t, run(t, c, sc), StatusWarn)
-
-	sc.CurrentVersion = version.MustParseMajorMinor("1.36") // upstream EOL 2027-06-28
-	sc.Provider = ""
+	sc.Releases = Releases{Err: errors.New("offline")}
 	wantStatus(t, run(t, c, sc), StatusPass)
+
+	day := func(s string) *time.Time { d, _ := time.Parse(time.DateOnly, s); return &d }
+	sc.Provider = "eks"
+	for _, tc := range []struct {
+		std, ext string
+		want     Severity
+	}{
+		{"2025-03-23", "2026-03-23", SeverityHigh},   // extended support ended
+		{"2026-03-23", "2027-03-23", SeverityHigh},   // in extended support
+		{"2027-01-10", "2028-01-10", SeverityMedium}, // standard support ends within 90 days
+		{"2027-07-29", "2028-07-29", SeverityInfo},
+	} {
+		sc.Releases = Releases{Latest: version.MustParseMajorMinor("1.29"), EKS: map[string]ekstypes.ClusterVersionInformation{
+			"1.29": {EndOfStandardSupportDate: day(tc.std), EndOfExtendedSupportDate: day(tc.ext)},
+		}}
+		r := run(t, c, sc)
+		if len(r.Findings) != 1 || r.Findings[0].Severity != tc.want {
+			t.Fatalf("std %s: want %s, got %+v", tc.std, tc.want, r.Findings)
+		}
+	}
+
+	sc.Releases = Releases{Err: errors.New("access denied")}
+	if _, err := c.Run(context.Background(), sc); err == nil {
+		t.Fatal("want error when EKS versions cannot be read")
+	}
 }
 
 func TestTargetCheck(t *testing.T) {
 	c := TargetCheck{}
 	sc := newSC()
 	wantStatus(t, run(t, c, sc), StatusPass)
+
+	sc.Releases = Releases{Latest: version.MustParseMajorMinor("1.29")}
+	wantStatus(t, run(t, c, sc), StatusWarn)
+	sc.Releases = Releases{}
 
 	sc.TargetVersion = version.MustParseMajorMinor("1.31")
 	wantStatus(t, run(t, c, sc), StatusBlock)

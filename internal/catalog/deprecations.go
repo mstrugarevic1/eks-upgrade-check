@@ -1,9 +1,8 @@
-// Package catalog parses the embedded deprecation and support catalog.
+// Package catalog parses the embedded deprecation catalog.
 package catalog
 
 import (
 	"fmt"
-	"time"
 
 	"k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/yaml"
@@ -30,19 +29,10 @@ func (a API) GroupVersion() string {
 	return a.Group + "/" + a.Version
 }
 
-// Support holds support end dates for one minor version, as YYYY-MM-DD.
-type Support struct {
-	UpstreamEOL    string `json:"upstream_eol"`
-	EKSStandardEnd string `json:"eks_standard_end"`
-	EKSExtendedEnd string `json:"eks_extended_end"`
-}
-
 // Catalog is the parsed catalog.
 type Catalog struct {
-	Latest    string             `json:"latest"`
-	APIs      []API              `json:"apis"`
-	Versions  map[string]Support `json:"versions"`
-	Karpenter map[string]string  `json:"karpenter"`
+	APIs      []API             `json:"apis"`
+	Karpenter map[string]string `json:"karpenter"`
 }
 
 // Default is the catalog embedded in the binary.
@@ -62,9 +52,6 @@ func Parse(data []byte) (*Catalog, error) {
 	if err := yaml.UnmarshalStrict(data, &c); err != nil {
 		return nil, err
 	}
-	if _, err := version.ParseMajorMinor(c.Latest); err != nil {
-		return nil, fmt.Errorf("latest: %w", err)
-	}
 	for _, a := range c.APIs {
 		if a.Resource == "" || a.Version == "" {
 			return nil, fmt.Errorf("api %s %s: resource and version are required", a.GroupVersion(), a.Kind)
@@ -75,27 +62,12 @@ func Parse(data []byte) (*Catalog, error) {
 			}
 		}
 	}
-	for k, s := range c.Versions {
-		for _, d := range []string{s.UpstreamEOL, s.EKSStandardEnd, s.EKSExtendedEnd} {
-			if _, err := ParseDate(d); err != nil {
-				return nil, fmt.Errorf("versions %s: %w", k, err)
-			}
-		}
-	}
 	for k, v := range c.Karpenter {
 		if _, err := version.ParseGeneric(v); err != nil {
 			return nil, fmt.Errorf("karpenter %s: %w", k, err)
 		}
 	}
 	return &c, nil
-}
-
-// ParseDate parses a YYYY-MM-DD date. An empty string returns the zero time.
-func ParseDate(s string) (time.Time, error) {
-	if s == "" {
-		return time.Time{}, nil
-	}
-	return time.Parse(time.DateOnly, s)
 }
 
 // MinorKey formats a version as the "major.minor" key used in the catalog.
