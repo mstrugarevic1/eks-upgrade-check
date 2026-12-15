@@ -28,7 +28,7 @@ func (c VersionCheck) Run(_ context.Context, sc *ScanContext) (*CheckResult, err
 		findings = append(findings, Finding{
 			Severity: SeverityInfo,
 			Resource: "Kubernetes " + cur,
-			Message:  fmt.Sprintf("%d minor versions behind %s (latest in catalog)", latest.Minor()-sc.CurrentVersion.Minor(), catalog.Default.Latest),
+			Message:  fmt.Sprintf("%s behind %s (latest in catalog)", minorVersions(int(latest.Minor()-sc.CurrentVersion.Minor())), catalog.Default.Latest),
 		})
 	}
 

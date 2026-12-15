@@ -43,7 +43,7 @@ func (NodesCheck) Run(ctx context.Context, sc *ScanContext) (*CheckResult, error
 				findings = append(findings, Finding{
 					Severity:    SeverityMedium,
 					Resource:    res,
-					Message:     fmt.Sprintf("kubelet %s (skew: %d minor versions)", n.Status.NodeInfo.KubeletVersion, skewNow),
+					Message:     fmt.Sprintf("kubelet %s (skew: %s)", n.Status.NodeInfo.KubeletVersion, minorVersions(skewNow)),
 					Remediation: "Upgrade nodes to the current control plane version first.",
 				})
 			}

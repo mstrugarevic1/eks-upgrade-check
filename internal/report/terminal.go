@@ -77,12 +77,13 @@ func terminalOne(w io.Writer, r *engine.Report) {
 		}
 		_, c := statusStyle(res.Status)
 		title := fmt.Sprintf("── %s ── %s ", res.Title, res.Status)
-		fmt.Fprintf(w, "\n%s\n\n", c.Sprint(title+strings.Repeat("─", max(0, boxWidth-utf8.RuneCountInString(title)))))
+		fmt.Fprintf(w, "\n%s\n", c.Sprint(title+strings.Repeat("─", max(0, boxWidth-utf8.RuneCountInString(title)))))
 		if res.Status == checks.StatusError {
-			fmt.Fprintf(w, "  %s\n", res.Message)
+			fmt.Fprintf(w, "\n  %s\n", res.Message)
 			continue
 		}
 		for _, f := range res.Findings {
+			fmt.Fprintln(w)
 			fmt.Fprintf(w, "  %s %s\n", severityColor(f.Severity).Sprintf("%-7s", f.Severity), f.Resource)
 			if f.Namespace != "" {
 				fmt.Fprintf(w, "          namespace: %s\n", f.Namespace)
@@ -91,7 +92,6 @@ func terminalOne(w io.Writer, r *engine.Report) {
 			if f.Remediation != "" {
 				fmt.Fprintf(w, "          → %s\n", f.Remediation)
 			}
-			fmt.Fprintln(w)
 		}
 	}
 

@@ -4,6 +4,7 @@ package checks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -152,4 +153,11 @@ func eksOnly(sc *ScanContext) (*CheckResult, error) {
 		return nil, errors.New("AWS client not configured")
 	}
 	return nil, nil
+}
+
+func minorVersions(n int) string {
+	if n == 1 {
+		return "1 minor version"
+	}
+	return fmt.Sprintf("%d minor versions", n)
 }
