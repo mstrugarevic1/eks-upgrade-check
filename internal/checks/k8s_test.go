@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -149,20 +150,53 @@ func TestWorkloadsCheck(t *testing.T) {
 }
 
 func TestWebhooksCheck(t *testing.T) {
-	webhook := &admissionv1.ValidatingWebhookConfiguration{
+	svc := admissionv1.WebhookClientConfig{Service: &admissionv1.ServiceReference{Namespace: "policy", Name: "webhook"}}
+	validating := &admissionv1.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "policy"},
-		Webhooks: []admissionv1.ValidatingWebhook{{
-			Name:          "validate.example.com",
-			FailurePolicy: ptr(admissionv1.Fail),
-			ClientConfig:  admissionv1.WebhookClientConfig{Service: &admissionv1.ServiceReference{Namespace: "policy", Name: "webhook"}},
-		}},
+		Webhooks:   []admissionv1.ValidatingWebhook{{Name: "validate.example.com", FailurePolicy: ptr(admissionv1.Fail), ClientConfig: svc}},
+	}
+	mutating := &admissionv1.MutatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: "inject"},
+		Webhooks:   []admissionv1.MutatingWebhook{{Name: "mutate.example.com", ClientConfig: svc}}, // nil policy defaults to Fail
+	}
+	ignored := &admissionv1.MutatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: "optional"},
+		Webhooks:   []admissionv1.MutatingWebhook{{Name: "optional.example.com", FailurePolicy: ptr(admissionv1.Ignore), ClientConfig: svc}},
 	}
 	readySlice := &discoveryv1.EndpointSlice{
 		ObjectMeta: metav1.ObjectMeta{Name: "webhook-abc", Namespace: "policy", Labels: map[string]string{discoveryv1.LabelServiceName: "webhook"}},
 		Endpoints:  []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.1"}, Conditions: discoveryv1.EndpointConditions{Ready: ptr(true)}}},
 	}
-	wantStatus(t, run(t, WebhooksCheck{}, newSC(webhook)), StatusWarn)
-	wantStatus(t, run(t, WebhooksCheck{}, newSC([]runtime.Object{webhook, readySlice}...)), StatusPass)
+
+	cases := []struct {
+		name string
+		objs []runtime.Object
+		want Status
+		high []string // resources expected as HIGH findings
+	}{
+		{"validating without endpoints", []runtime.Object{validating}, StatusWarn, []string{"ValidatingWebhookConfiguration/policy (validate.example.com)"}},
+		{"mutating without endpoints", []runtime.Object{mutating}, StatusWarn, []string{"MutatingWebhookConfiguration/inject (mutate.example.com)"}},
+		{"both kinds without endpoints", []runtime.Object{validating, mutating}, StatusWarn, []string{
+			"ValidatingWebhookConfiguration/policy (validate.example.com)", "MutatingWebhookConfiguration/inject (mutate.example.com)",
+		}},
+		{"both kinds with ready endpoints", []runtime.Object{validating, mutating, readySlice}, StatusPass, nil},
+		{"mutating with failurePolicy Ignore", []runtime.Object{ignored}, StatusPass, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := run(t, WebhooksCheck{}, newSC(tc.objs...))
+			wantStatus(t, r, tc.want)
+			var high []string
+			for _, f := range r.Findings {
+				if f.Severity == SeverityHigh {
+					high = append(high, f.Resource)
+				}
+			}
+			if !slices.Equal(high, tc.high) {
+				t.Fatalf("HIGH findings = %v, want %v", high, tc.high)
+			}
+		})
+	}
 }
 
 func TestKarpenterCheck(t *testing.T) {

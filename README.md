@@ -4,7 +4,9 @@ Read-only CLI that checks whether a Kubernetes cluster is ready for a minor vers
 
 ## Disclaimer
 
-**Not tested against a real EKS cluster yet.** Version 1.0.0 is verified only with unit tests that use fake Kubernetes clients and mocked AWS APIs. Results may be incomplete or wrong, so do not base upgrade decisions on this report alone. This is a learning project, provided as is, without warranty. Use at your own risk.
+**This is a pet project. Use at your own risk.**
+
+It has not been tested against a real EKS cluster yet. It is verified only with unit tests that use fake Kubernetes clients and mocked AWS APIs. Results may be incomplete or wrong, so do not base upgrade decisions on this report alone. Provided as is, without warranty of any kind.
 
 ## Example
 
@@ -35,7 +37,7 @@ With `--provider=eks`, the cluster name and region are read from the kubeconfig.
 
 ## Checks
 
-Kubernetes: version support, target version, deprecated APIs, node kubelet skew and health, PDB drain blockers, workload health, fail-closed webhooks.
+Kubernetes: version support, target version, deprecated APIs, node kubelet skew and health, PDB drain blockers, workload health, fail-closed validating and mutating webhooks.
 
 EKS (`--provider=eks`): Upgrade Insights, add-on compatibility, subnet IPs and ENI quota, Karpenter version, Fargate profiles.
 
@@ -47,7 +49,21 @@ Version dates, deprecated APIs and the Karpenter matrix are in [catalog/deprecat
 
 ## Permissions
 
-The tool uses your kubeconfig identity and AWS credentials as they are. For CI, a dedicated read-only identity is recommended: get/list on the scanned resources plus `get` on `/metrics`. For EKS checks it needs the IAM actions `eks:Describe*`, `eks:List*`, `ec2:DescribeSubnets`, `ec2:DescribeNetworkInterfaces` and `servicequotas:GetServiceQuota`.
+The tool uses your kubeconfig identity and AWS credentials as they are. For CI, use a dedicated read-only identity: [deploy/clusterrole.yaml](deploy/clusterrole.yaml) creates a ServiceAccount, ClusterRole and ClusterRoleBinding.
+
+| API group | Resources | Verbs |
+|-----------|-----------|-------|
+| core | nodes, pods, namespaces | get, list |
+| apps | deployments | get, list |
+| policy | poddisruptionbudgets | get, list |
+| admissionregistration.k8s.io | validatingwebhookconfigurations, mutatingwebhookconfigurations | get, list |
+| discovery.k8s.io | endpointslices | get, list |
+| catalog API groups | resources from `catalog/deprecations.yaml` | list |
+| non-resource | /version, /metrics, /api, /apis | get |
+
+EKS checks need the IAM actions `eks:Describe*`, `eks:List*`, `ec2:DescribeSubnets`, `ec2:DescribeNetworkInterfaces` and `servicequotas:GetServiceQuota`.
+
+A container image can be built with `docker build -t eks-upgrade-check .`
 
 ## Development
 
