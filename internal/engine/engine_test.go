@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/mstrugarevic1/eks-upgrade-check/internal/checks"
+	"github.com/mstrugarevic1/eks-upgrade-check/internal/legacy/checks"
 )
 
 type stub struct {

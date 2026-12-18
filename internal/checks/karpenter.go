@@ -1,98 +1,94 @@
 package checks
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/version"
 
-	"github.com/mstrugarevic1/eks-upgrade-check/internal/catalog"
+	"github.com/mstrugarevic1/eks-upgrade-check/internal/cluster"
 )
 
-// KarpenterCheck compares the installed Karpenter version to the minimum for the target
-// and checks EC2NodeClass AMI selection and NodePool limits.
-type KarpenterCheck struct{ meta }
+const karpenterCompatURL = "https://karpenter.sh/docs/upgrading/compatibility/"
 
-func (KarpenterCheck) Run(ctx context.Context, sc *ScanContext) (*CheckResult, error) {
-	if sc.Provider != "eks" {
-		return skipped("requires --provider=eks"), nil
-	}
-	deps, err := sc.KubeClient.Clientset.AppsV1().Deployments("").List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=karpenter"})
-	if err != nil {
-		return nil, fmt.Errorf("list deployments: %w", err)
-	}
-	if len(deps.Items) == 0 {
-		return skipped("Karpenter not installed"), nil
-	}
-
-	target := catalog.MinorKey(sc.TargetVersion)
-	minStr, ok := catalog.Default.Karpenter[target]
-	var findings []Finding
-	for _, d := range deps.Items {
-		if len(d.Spec.Template.Spec.Containers) == 0 {
-			continue
-		}
-		tag := imageTag(d.Spec.Template.Spec.Containers[0].Image)
-		res := fmt.Sprintf("Karpenter %s (%s/%s)", tag, d.Namespace, d.Name)
-		v, err := version.ParseGeneric(tag)
-		switch {
-		case err != nil:
-			findings = append(findings, Finding{Severity: SeverityLow, Resource: res, Message: "cannot parse Karpenter version from image tag", Remediation: "Check compatibility manually: https://karpenter.sh/docs/upgrading/compatibility/"})
-		case !ok:
-			findings = append(findings, Finding{Severity: SeverityInfo, Resource: res, Message: "no Karpenter compatibility data in catalog for Kubernetes " + target})
-		case v.LessThan(version.MustParseGeneric(minStr)):
-			findings = append(findings, Finding{
-				Severity:    SeverityBlock,
-				Resource:    res,
-				Message:     fmt.Sprintf("Kubernetes %s requires Karpenter %s or newer", target, minStr),
-				Remediation: "Upgrade Karpenter before the control plane.",
-			})
-		}
-	}
-	nc, err := ec2NodeClasses(ctx, sc, target)
-	if err != nil {
-		return nil, err
-	}
-	np, err := nodePoolLimits(ctx, sc)
-	if err != nil {
-		return nil, err
-	}
-	return newResult(append(append(findings, nc...), np...)), nil
+// karpenterMinimum is the minimum Karpenter version per Kubernetes minor version.
+// Source: https://karpenter.sh/docs/upgrading/compatibility/ (read 2026-12-18; the page
+// starts at 1.31, older entries are from earlier versions of the page; it lists 1.37 as 1.15.x).
+var karpenterMinimum = map[string]string{
+	"1.25": "0.21.0",
+	"1.26": "0.28.0",
+	"1.27": "0.28.0",
+	"1.28": "0.31.0",
+	"1.29": "0.34.0",
+	"1.30": "0.37.0",
+	"1.31": "1.0.5",
+	"1.32": "1.2.0",
+	"1.33": "1.5.0",
+	"1.34": "1.6.0",
+	"1.35": "1.9.0",
+	"1.36": "1.13.0",
+	"1.37": "1.15.0",
 }
-
-var nodePoolGVR = schema.GroupVersionResource{Group: "karpenter.sh", Version: "v1", Resource: "nodepools"}
 
 // limitWarn is the share of a NodePool limit in use that is reported.
 const limitWarn = 0.9
 
-// nodePoolLimits reports NodePools close to spec.limits. Replacement nodes count
-// against the limits, so drift replacement can stall there.
-func nodePoolLimits(ctx context.Context, sc *ScanContext) ([]Finding, error) {
-	list, err := sc.KubeClient.Dynamic.Resource(nodePoolGVR).List(ctx, metav1.ListOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil, nil // Karpenter v1 CRD not installed
-	}
-	if err != nil {
-		return nil, fmt.Errorf("list nodepools: %w", err)
+var karpenterCheck = Check{
+	Name:  "Karpenter",
+	Needs: []cluster.Source{cluster.SourceDeployments, cluster.SourceKarpenter},
+	Run:   checkKarpenter,
+}
+
+// checkKarpenter compares the installed version to the minimum for the target and
+// checks EC2NodeClass AMI selection and NodePool limits.
+func checkKarpenter(s *cluster.Snapshot) Result {
+	k := s.Karpenter
+	if k == nil {
+		return notUsed()
 	}
 	var findings []Finding
-	for _, item := range list.Items {
-		limits, _, _ := unstructured.NestedMap(item.Object, "spec", "limits")
-		used, _, _ := unstructured.NestedMap(item.Object, "status", "resources")
-		for _, name := range slices.Sorted(maps.Keys(limits)) {
-			limit, err := resource.ParseQuantity(fmt.Sprint(limits[name]))
-			if err != nil || limit.IsZero() || used[name] == nil {
+	ctrl := Finding{Level: Warn, Kind: "Deployment", Namespace: k.Namespace, Name: k.Name}
+	v, err := version.ParseGeneric(k.Tag)
+	minStr, known := karpenterMinimum[s.Target]
+	switch {
+	case err != nil:
+		ctrl.Message = fmt.Sprintf("cannot parse Karpenter version from image tag %q", k.Tag)
+		ctrl.Fix = "Check compatibility manually: " + karpenterCompatURL
+		findings = append(findings, ctrl)
+	case !known:
+		ctrl.Message = "no Karpenter compatibility data for Kubernetes " + s.Target
+		ctrl.Fix = "Check the minimum Karpenter version before the upgrade: " + karpenterCompatURL
+		findings = append(findings, ctrl)
+	case v.LessThan(version.MustParseGeneric(minStr)):
+		ctrl.Level = Block
+		ctrl.Message = fmt.Sprintf("Karpenter %s; Kubernetes %s requires Karpenter %s or newer", VersionTag(k.Tag), s.Target, minStr)
+		ctrl.Fix = "Upgrade Karpenter before the control plane."
+		findings = append(findings, ctrl)
+	}
+
+	for _, nc := range k.NodeClasses {
+		if !PinnedAMI(nc) {
+			continue
+		}
+		findings = append(findings, Finding{
+			Level:   Warn,
+			Kind:    "EC2NodeClass",
+			Name:    nc.Name,
+			Message: "AMI is pinned; update it for Kubernetes " + s.Target,
+			Fix:     "Use an alias such as al2023@latest, or select an AMI built for " + s.Target + ".",
+		})
+	}
+
+	for _, np := range k.NodePools {
+		for _, name := range slices.Sorted(maps.Keys(np.Limits)) {
+			limit, err := resource.ParseQuantity(np.Limits[name])
+			if err != nil || limit.IsZero() || np.Used[name] == "" {
 				continue
 			}
-			usage, err := resource.ParseQuantity(fmt.Sprint(used[name]))
+			usage, err := resource.ParseQuantity(np.Used[name])
 			if err != nil {
 				continue
 			}
@@ -101,57 +97,34 @@ func nodePoolLimits(ctx context.Context, sc *ScanContext) ([]Finding, error) {
 				continue
 			}
 			findings = append(findings, Finding{
-				Severity:    SeverityMedium,
-				Resource:    "NodePool/" + item.GetName(),
-				Message:     fmt.Sprintf("%s in use %s of limit %s (%.0f%%); drift replacement may stall", name, fmt.Sprint(used[name]), fmt.Sprint(limits[name]), ratio*100),
-				Remediation: "Raise spec.limits before the upgrade so replacement nodes can launch.",
+				Level:   Warn,
+				Kind:    "NodePool",
+				Name:    np.Name,
+				Message: fmt.Sprintf("%s in use %s of limit %s (%.0f%%); drift replacement may stall", name, np.Used[name], np.Limits[name], ratio*100),
+				Fix:     "Raise spec.limits before the upgrade so replacement nodes can launch.",
 			})
 		}
 	}
-	return findings, nil
+	return withFindings(findings, fmt.Sprintf("%s, compatible with %s", VersionTag(k.Tag), s.Target))
 }
 
-var ec2NodeClassGVR = schema.GroupVersionResource{Group: "karpenter.k8s.aws", Version: "v1", Resource: "ec2nodeclasses"}
-
-// ec2NodeClasses reports whether each EC2NodeClass picks up an AMI for the target version.
-func ec2NodeClasses(ctx context.Context, sc *ScanContext, target string) ([]Finding, error) {
-	list, err := sc.KubeClient.Dynamic.Resource(ec2NodeClassGVR).List(ctx, metav1.ListOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil, nil // Karpenter v1 CRD not installed
+// PinnedAMI reports whether an EC2NodeClass selects an AMI other than an @latest alias.
+func PinnedAMI(nc cluster.EC2NodeClass) bool {
+	if len(nc.AMITerms) == 0 {
+		return false
 	}
-	if err != nil {
-		return nil, fmt.Errorf("list ec2nodeclasses: %w", err)
+	for _, t := range nc.AMITerms {
+		if !strings.HasSuffix(t, "@latest") {
+			return true
+		}
 	}
-	var findings []Finding
-	for _, item := range list.Items {
-		terms, _, _ := unstructured.NestedSlice(item.Object, "spec", "amiSelectorTerms")
-		if len(terms) == 0 {
-			continue
-		}
-		pinned := false
-		for _, t := range terms {
-			m, _ := t.(map[string]any)
-			if alias, _ := m["alias"].(string); !strings.HasSuffix(alias, "@latest") {
-				pinned = true
-			}
-		}
-		f := Finding{Resource: "EC2NodeClass/" + item.GetName()}
-		if pinned {
-			f.Severity, f.Message = SeverityMedium, "AMI is pinned; update it for Kubernetes "+target
-			f.Remediation = "Use an alias such as al2023@latest, or select an AMI built for " + target + "."
-		} else {
-			f.Severity, f.Message, f.Plan = SeverityInfo, "AMI follows the control plane version; nodes are replaced by drift after the upgrade", true
-		}
-		findings = append(findings, f)
-	}
-	return findings, nil
+	return false
 }
 
-// imageTag returns the tag of an image reference, ignoring any digest.
-func imageTag(image string) string {
-	image, _, _ = strings.Cut(image, "@")
-	if i := strings.LastIndex(image, ":"); i > strings.LastIndex(image, "/") {
-		return image[i+1:]
+// VersionTag shows an image tag as a version: "1.9.0" becomes "v1.9.0".
+func VersionTag(tag string) string {
+	if tag != "" && tag[0] >= '0' && tag[0] <= '9' {
+		return "v" + tag
 	}
-	return ""
+	return tag
 }

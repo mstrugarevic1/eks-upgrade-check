@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mstrugarevic1/eks-upgrade-check/internal/checks"
+	"github.com/mstrugarevic1/eks-upgrade-check/internal/legacy/checks"
 )
 
 // wave1 checks run first and sequentially; all others run in parallel afterwards.

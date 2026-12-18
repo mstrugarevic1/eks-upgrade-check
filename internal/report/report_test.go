@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mstrugarevic1/eks-upgrade-check/internal/checks"
 	"github.com/mstrugarevic1/eks-upgrade-check/internal/engine"
+	"github.com/mstrugarevic1/eks-upgrade-check/internal/legacy/checks"
 )
 
 func sampleReports() []*engine.Report {

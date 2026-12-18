@@ -12,8 +12,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/version"
 
 	"github.com/mstrugarevic1/eks-upgrade-check/internal/catalog"
-	"github.com/mstrugarevic1/eks-upgrade-check/internal/checks"
 	"github.com/mstrugarevic1/eks-upgrade-check/internal/engine"
+	"github.com/mstrugarevic1/eks-upgrade-check/internal/legacy/checks"
 	"github.com/mstrugarevic1/eks-upgrade-check/internal/report"
 	"github.com/mstrugarevic1/eks-upgrade-check/pkg/aws"
 	"github.com/mstrugarevic1/eks-upgrade-check/pkg/kube"

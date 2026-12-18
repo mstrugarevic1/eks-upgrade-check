@@ -10,8 +10,8 @@ import (
 
 	"github.com/fatih/color"
 
-	"github.com/mstrugarevic1/eks-upgrade-check/internal/checks"
 	"github.com/mstrugarevic1/eks-upgrade-check/internal/engine"
+	"github.com/mstrugarevic1/eks-upgrade-check/internal/legacy/checks"
 )
 
 const boxWidth = 58

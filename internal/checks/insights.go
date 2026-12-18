@@ -1,62 +1,64 @@
 package checks
 
 import (
-	"context"
 	"fmt"
 
-	awssdk "github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/eks"
-	ekstypes "github.com/aws/aws-sdk-go-v2/service/eks/types"
-
-	"github.com/mstrugarevic1/eks-upgrade-check/internal/catalog"
+	"github.com/mstrugarevic1/eks-upgrade-check/internal/cluster"
 )
 
-// InsightsCheck reports non-passing EKS upgrade insights for the target version.
-type InsightsCheck struct{ meta }
+// maxInsightResources is how many non-passing resources are listed per insight.
+const maxInsightResources = 5
 
-func (InsightsCheck) Run(ctx context.Context, sc *ScanContext) (*CheckResult, error) {
-	if r, err := eksOnly(sc); r != nil || err != nil {
-		return r, err
+var insightsCheck = Check{
+	Name:  "Upgrade Insights",
+	Needs: []cluster.Source{cluster.SourceInsights},
+	Run:   checkInsights,
+}
+
+func checkInsights(s *cluster.Snapshot) Result {
+	if len(s.Insights) == 0 {
+		return withFindings([]Finding{{
+			Level:   Warn,
+			Kind:    "Upgrade Insights",
+			Name:    s.Target,
+			Message: "EKS returned no upgrade insights for " + s.Target,
+			Fix:     "EKS refreshes insights once a day. Check again later, or start a refresh with aws eks start-insights-refresh --cluster-name " + s.ClusterName + ".",
+		}}, "")
 	}
-	api, cluster := sc.AWSClient.EKS, sc.AWSClient.ClusterName
-	p := eks.NewListInsightsPaginator(api, &eks.ListInsightsInput{
-		ClusterName: &cluster,
-		Filter: &ekstypes.InsightsFilter{
-			Categories:         []ekstypes.Category{ekstypes.CategoryUpgradeReadiness},
-			KubernetesVersions: []string{catalog.MinorKey(sc.TargetVersion)},
-		},
-	})
-
+	passing := 0
 	var findings []Finding
-	for p.HasMorePages() {
-		page, err := p.NextPage(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("list insights: %w", err)
+	for _, in := range s.Insights {
+		f := Finding{Level: Warn, Kind: "Insight", Name: `"` + in.Name + `"`, Message: in.Reason, Fix: in.Recommendation}
+		switch in.Status {
+		case "PASSING":
+			passing++
+			continue
+		case "ERROR":
+			f.Level = Block
+		case "UNKNOWN":
+			f.Message = "EKS could not evaluate this insight"
+			if in.Reason != "" {
+				f.Message += ": " + in.Reason
+			}
 		}
-		for _, s := range page.Insights {
-			if s.InsightStatus == nil || s.InsightStatus.Status == ekstypes.InsightStatusValuePassing {
-				continue
+		for i, r := range in.Resources {
+			if i == maxInsightResources {
+				f.Details = append(f.Details, fmt.Sprintf("+%d more", len(in.Resources)-i))
+				break
 			}
-			f := Finding{
-				Severity: SeverityInfo,
-				Resource: "Insight: " + awssdk.ToString(s.Name),
-				Message:  awssdk.ToString(s.InsightStatus.Reason),
-			}
-			switch s.InsightStatus.Status {
-			case ekstypes.InsightStatusValueError:
-				f.Severity = SeverityBlock
-			case ekstypes.InsightStatusValueWarning:
-				f.Severity = SeverityHigh
-			}
-			out, err := api.DescribeInsight(ctx, &eks.DescribeInsightInput{ClusterName: &cluster, Id: s.Id})
-			if err != nil {
-				return nil, fmt.Errorf("describe insight %s: %w", awssdk.ToString(s.Id), err)
-			}
-			if out.Insight != nil {
-				f.Remediation = awssdk.ToString(out.Insight.Recommendation)
-			}
-			findings = append(findings, f)
+			f.Details = append(f.Details, r)
 		}
+		for _, d := range in.Deprecations {
+			line := d.Usage + " → " + d.ReplacedWith
+			if d.ReplacedWith == "" {
+				line = d.Usage + " (no replacement)"
+			}
+			f.Details = append(f.Details, line)
+			for _, c := range d.Clients {
+				f.Details = append(f.Details, fmt.Sprintf("  %s: %d requests in the last 30 days", c.UserAgent, c.Requests))
+			}
+		}
+		findings = append(findings, f)
 	}
-	return newResult(findings), nil
+	return withFindings(findings, fmt.Sprintf("%d of %d passing for %s", passing, len(s.Insights), s.Target))
 }
