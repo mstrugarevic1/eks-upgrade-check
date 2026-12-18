@@ -2,7 +2,7 @@
 
 eks-upgrade-check runs once, right before an EKS minor version upgrade, and replaces what is otherwise spread over the EKS console (Upgrade Insights), `aws eks describe-*` and `kubectl get`. It shows what the cluster is (versions, support status, node groups, Karpenter, Fargate, self-managed nodes, add-ons), what will break the upgrade or the node rotation, what it checked and what it could not check, and the upgrade steps in order with exact versions and `aws eks` commands. It is read-only: it prints commands and never runs them, and never calls an API that changes state.
 
-This is a pet project. I wrote it to learn Go and to replace a list of manual pre-upgrade checks with one command.
+This is a personal project. I defined what it checks, the upgrade logic and the report, to replace my manual pre-upgrade checklist with one command. The Go code was written with an AI coding assistant.
 
 ## Sample output
 
