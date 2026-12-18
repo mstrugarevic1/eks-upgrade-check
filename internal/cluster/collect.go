@@ -145,7 +145,11 @@ func (c *collector) run() {
 func (c *collector) call(src Source, name string, f func() (int, error)) bool {
 	start := time.Now()
 	n, err := f()
-	slog.Debug("api call", "source", src, "call", name, "items", n, "duration", time.Since(start).Round(time.Millisecond), "error", err)
+	attrs := []any{"source", src, "call", name, "items", n, "duration", time.Since(start).Round(time.Millisecond)}
+	if err != nil {
+		attrs = append(attrs, "error", err)
+	}
+	slog.Debug("api call", attrs...)
 	if err != nil {
 		c.fail(src, &CallError{Call: name, Err: err})
 		return false
