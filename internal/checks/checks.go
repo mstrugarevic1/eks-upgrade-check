@@ -9,6 +9,8 @@ import (
 	"slices"
 
 	"github.com/aws/smithy-go"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/mstrugarevic1/eks-upgrade-check/internal/cluster"
 )
@@ -147,21 +149,31 @@ func finish(r *Result) {
 	}
 }
 
-// Reason shortens a collection error. AWS errors become the error code and the IAM
-// action, such as "AccessDeniedException (servicequotas:GetServiceQuota)". When AWS
-// can't be used at all, the reason is shown once in the CLUSTER section.
+// Reason shortens a collection error to one line for the CHECKS section; the full
+// error is in the -v log. AWS errors become the error code and the IAM action, such
+// as "AccessDeniedException (servicequotas:GetServiceQuota)", and Kubernetes errors
+// the status reason and the call, such as "Forbidden (list pods)". When AWS can't be
+// used at all, the reason is shown once in the CLUSTER section.
 func Reason(err error) string {
 	var unavailable *cluster.AWSUnavailableError
 	if errors.As(err, &unavailable) {
 		return "no AWS access (see CLUSTER)"
 	}
 	var ce *cluster.CallError
-	var ae smithy.APIError
-	if errors.As(err, &ce) && errors.As(err, &ae) {
-		return ae.ErrorCode() + " (" + ce.Call + ")"
+	if errors.As(err, &ce) {
+		var ae smithy.APIError
+		if errors.As(err, &ae) {
+			return ae.ErrorCode() + " (" + ce.Call + ")"
+		}
+		if reason := apierrors.ReasonForError(err); reason != metav1.StatusReasonUnknown {
+			return string(reason) + " (" + ce.Call + ")"
+		}
 	}
-	return err.Error()
+	return cluster.OneLine(err.Error(), maxReason)
 }
+
+// maxReason is the longest reason shown in the CHECKS section.
+const maxReason = 100
 
 func ok(summary string) Result { return Result{Status: StatusOK, Summary: summary} }
 

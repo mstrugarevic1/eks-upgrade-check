@@ -13,8 +13,10 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/mstrugarevic1/eks-upgrade-check/internal/cluster"
@@ -75,6 +77,21 @@ func TestRunNotChecked(t *testing.T) {
 		if r.Check == "Upgrade Insights" && r.Summary != "not checked: no AWS access (see CLUSTER)" {
 			t.Fatalf("insights: %+v", r)
 		}
+	}
+}
+
+func TestReason(t *testing.T) {
+	long := errors.New(strings.Repeat("dial tcp 10.0.0.1:443: i/o timeout ", 10) + "\nsecond line\nthird line")
+	got := Reason(&cluster.CallError{Call: "list pods", Err: long})
+	if strings.Contains(got, "\n") || len([]rune(got)) > 100 || !strings.HasSuffix(got, "…") {
+		t.Fatalf("long error: %q", got)
+	}
+	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "", errors.New("RBAC: access denied"))
+	if got := Reason(&cluster.CallError{Call: "list pods", Err: forbidden}); got != "Forbidden (list pods)" {
+		t.Fatalf("forbidden: %q", got)
+	}
+	if got := Reason(errors.New("short")); got != "short" {
+		t.Fatal(got)
 	}
 }
 
