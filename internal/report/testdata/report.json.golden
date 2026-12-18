@@ -1,0 +1,239 @@
+{
+  "scanned_at": "2026-12-15T14:32:00Z",
+  "context": "prod",
+  "cluster": {
+    "name": "prod",
+    "region": "eu-west-1",
+    "current_version": "1.34",
+    "target_version": "1.35",
+    "latest_version": "1.36",
+    "support": {
+      "status": "EXTENDED",
+      "standard_support_end": "2026-12-02",
+      "extended_support_end": "2027-12-02"
+    },
+    "upgrade_policy": "EXTENDED",
+    "node_groups": [
+      {
+        "name": "ng-default",
+        "nodes": 6,
+        "ami_type": "AL2023_x86_64_STANDARD",
+        "release_version": "1.34.2-20261101",
+        "availability_zones": 3
+      }
+    ],
+    "karpenter": {
+      "installed": true,
+      "version": "v1.9.0",
+      "node_pools": [
+        "default"
+      ],
+      "ec2_node_classes": [
+        "default"
+      ],
+      "ami_selectors": {
+        "default": [
+          "al2023@latest"
+        ]
+      }
+    },
+    "self_managed_nodes": 2,
+    "fargate_pods": 0,
+    "addons": [
+      {
+        "name": "vpc-cni",
+        "version": "v1.19.2-eksbuild.1",
+        "managed": true
+      },
+      {
+        "name": "kube-proxy",
+        "version": "v1.34.1-eksbuild.2",
+        "managed": true
+      },
+      {
+        "name": "coredns",
+        "version": "v1.11.3-eksbuild.2",
+        "managed": false
+      }
+    ],
+    "insights_refreshed_at": "2026-12-15T03:10:00Z"
+  },
+  "checks": [
+    {
+      "name": "Version and support",
+      "status": "WARN",
+      "summary": "1 warning"
+    },
+    {
+      "name": "Upgrade Insights",
+      "status": "OK",
+      "summary": "5 of 5 passing for 1.35"
+    },
+    {
+      "name": "Node health",
+      "status": "OK",
+      "summary": "8 nodes, all Ready and schedulable"
+    },
+    {
+      "name": "Pinned workloads",
+      "status": "WARN",
+      "summary": "1 warning"
+    },
+    {
+      "name": "Drain blockers",
+      "status": "BLOCK",
+      "summary": "2 blockers"
+    },
+    {
+      "name": "Workload health",
+      "status": "OK",
+      "summary": "no unavailable, crashlooping, pending or stuck workloads"
+    },
+    {
+      "name": "Webhooks",
+      "status": "OK",
+      "summary": "3 fail-closed, all with ready endpoints"
+    },
+    {
+      "name": "Add-ons",
+      "status": "WARN",
+      "summary": "1 warning"
+    },
+    {
+      "name": "Node AMIs",
+      "status": "OK",
+      "summary": "AMI published for 1.35 for every node group"
+    },
+    {
+      "name": "Karpenter",
+      "status": "WARN",
+      "summary": "1 warning"
+    },
+    {
+      "name": "Subnets",
+      "status": "OK",
+      "summary": "ng-default needs ~180 free IPs, has 212"
+    },
+    {
+      "name": "ENI quota",
+      "status": "NOT_CHECKED",
+      "summary": "not checked: AccessDeniedException (servicequotas:GetServiceQuota)"
+    },
+    {
+      "name": "Fargate",
+      "status": "NOT_USED",
+      "summary": "not used"
+    }
+  ],
+  "findings": [
+    {
+      "check": "Version and support",
+      "level": "WARN",
+      "resource": "EKS 1.34",
+      "message": "in extended support since 2026-12-02 (extra cost), ends 2027-12-02",
+      "fix": "Upgrade to a version in standard support.",
+      "details": []
+    },
+    {
+      "check": "Pinned workloads",
+      "level": "WARN",
+      "resource": "Deployment batch/report-worker",
+      "message": "pinned to node ip-10-0-2-17; replacement nodes get new names, so its pods stay Pending",
+      "fix": "Remove the hostname constraint (nodeName, nodeSelector or required node affinity) before the upgrade.",
+      "details": []
+    },
+    {
+      "check": "Drain blockers",
+      "level": "BLOCK",
+      "resource": "PodDisruptionBudget cache/redis",
+      "message": "maxUnavailable=0 with 1 healthy of 1 expected pods allows 0 disruptions",
+      "fix": "Relax the PDB or add replicas before the upgrade.",
+      "details": []
+    },
+    {
+      "check": "Drain blockers",
+      "level": "BLOCK",
+      "resource": "Pod shop/api-6d8f9c7b5-x2kqp",
+      "message": "covered by 2 PodDisruptionBudgets (api, api-legacy); the eviction API refuses to evict it",
+      "fix": "Change the PDB selectors so each pod is covered by one PDB.",
+      "details": []
+    },
+    {
+      "check": "Add-ons",
+      "level": "WARN",
+      "resource": "Self-managed add-on coredns v1.11.3-eksbuild.2",
+      "message": "version is not listed as compatible with Kubernetes 1.35",
+      "fix": "EKS does not update self-managed add-ons. Update the image (default for 1.35: v1.12.4-eksbuild.1).",
+      "details": []
+    },
+    {
+      "check": "Karpenter",
+      "level": "WARN",
+      "resource": "NodePool default",
+      "message": "cpu in use 950 of limit 1000 (95%); drift replacement may stall",
+      "fix": "Raise spec.limits before the upgrade so replacement nodes can launch.",
+      "details": []
+    }
+  ],
+  "steps": [
+    {
+      "title": "Fix the 2 blockers"
+    },
+    {
+      "title": "Upgrade the control plane to 1.35",
+      "items": [
+        {
+          "command": "aws eks update-cluster-version --region eu-west-1 --name prod --kubernetes-version 1.35"
+        }
+      ]
+    },
+    {
+      "title": "Update the managed add-ons",
+      "items": [
+        {
+          "name": "vpc-cni",
+          "from": "v1.19.2-eksbuild.1",
+          "to": "v1.20.1-eksbuild.1",
+          "command": "aws eks update-addon --region eu-west-1 --cluster-name prod --addon-name vpc-cni --addon-version v1.20.1-eksbuild.1"
+        },
+        {
+          "name": "kube-proxy",
+          "from": "v1.34.1-eksbuild.2",
+          "to": "v1.35.0-eksbuild.1",
+          "command": "aws eks update-addon --region eu-west-1 --cluster-name prod --addon-name kube-proxy --addon-version v1.35.0-eksbuild.1"
+        }
+      ],
+      "notes": [
+        "Self-managed coredns: set the image tag to v1.12.4-eksbuild.1 yourself."
+      ]
+    },
+    {
+      "title": "Update the managed node groups",
+      "items": [
+        {
+          "name": "ng-default",
+          "from": "1.34.2-20261101",
+          "to": "1.35.0-20261205",
+          "command": "aws eks update-nodegroup-version --region eu-west-1 --cluster-name prod --nodegroup-name ng-default --kubernetes-version 1.35 --release-version 1.35.0-20261205"
+        }
+      ],
+      "notes": [
+        "Pinned to ng-default (fine for this in-place update; change them before moving to a new node group): batch/report-worker, shop/api"
+      ]
+    },
+    {
+      "title": "Karpenter nodes are replaced by drift after step 2 (EC2NodeClass default uses al2023@latest)"
+    },
+    {
+      "title": "Replace the 2 self-managed nodes yourself (new AMI in their launch template)"
+    }
+  ],
+  "downtime": [
+    {
+      "resource": "Deployment shop/admin-ui",
+      "reason": "1 replica"
+    }
+  ],
+  "result": "NOT_READY",
+  "exit_code": 2
+}

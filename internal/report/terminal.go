@@ -1,204 +1,273 @@
-// Package report renders scan reports.
 package report
 
 import (
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/fatih/color"
 
-	"github.com/mstrugarevic1/eks-upgrade-check/internal/engine"
-	"github.com/mstrugarevic1/eks-upgrade-check/internal/legacy/checks"
+	"github.com/mstrugarevic1/eks-upgrade-check/internal/checks"
 )
 
-const boxWidth = 58
-
+// fatih/color disables colors when NO_COLOR is set or stdout is not a terminal.
 var (
-	bold     = color.New(color.Bold, color.FgHiWhite)
-	red      = color.New(color.Bold, color.FgRed)
-	yellow   = color.New(color.FgYellow)
-	cyan     = color.New(color.FgCyan)
-	dim      = color.New(color.Faint)
-	green    = color.New(color.FgGreen)
-	gray     = color.New(color.FgHiBlack)
-	readyBG  = color.New(color.Bold, color.BgGreen, color.FgBlack)
-	notReady = color.New(color.Bold, color.BgRed, color.FgWhite)
+	bold   = color.New(color.Bold)
+	red    = color.New(color.FgRed, color.Bold)
+	yellow = color.New(color.FgYellow)
+	cyan   = color.New(color.FgCyan)
+	green  = color.New(color.FgGreen)
+	gray   = color.New(color.FgHiBlack)
 )
 
-// statusOrder sorts the summary: most urgent first.
-var statusOrder = map[checks.Status]int{checks.StatusBlock: 0, checks.StatusError: 1, checks.StatusWarn: 2, checks.StatusPass: 3, checks.StatusSkip: 4}
+const (
+	factWidth  = 16 // CLUSTER labels
+	checkWidth = 22 // CHECKS names
+	lineWidth  = 80 // wrap for the add-on list
+)
 
-// Terminal writes the colored, human-readable report.
-func Terminal(w io.Writer, reports []*engine.Report) {
-	for i, r := range reports {
-		if i > 0 {
-			fmt.Fprintln(w)
-		}
-		terminalOne(w, r)
+// Terminal writes the human-readable report.
+func Terminal(w io.Writer, r *Report) {
+	head := []string{"eks-upgrade-check"}
+	if r.Cluster.Name != "" {
+		head = append(head, r.Cluster.Name, r.Cluster.Region)
 	}
-}
+	head = append(head, "context "+r.Context, r.ScannedAt.UTC().Format("2006-01-02 15:04 UTC"))
+	bold.Fprintln(w, strings.Join(head, " · "))
 
-func terminalOne(w io.Writer, r *engine.Report) {
-	cluster := r.Cluster
-	if r.Provider == "eks" {
-		cluster += "  (EKS)"
-	}
-	head := []string{"eks-upgrade-check — Upgrade Readiness Report", "Context: " + r.Context, "Cluster: " + cluster}
-	if r.CurrentVersion != "" {
-		head = append(head, fmt.Sprintf("Current: %s  →  Target: %s", r.CurrentVersion, r.TargetVersion))
-	}
-	head = append(head, "Scanned: "+r.ScannedAt.UTC().Format("2006-01-02 15:04 UTC"))
-	box(w, bold, head)
-	fmt.Fprintln(w)
+	section(w, "CLUSTER")
+	clusterSection(w, r.Cluster)
 
-	if r.Error != "" {
-		red.Fprintf(w, "  Scan failed: %s\n", r.Error)
+	if r.Result == UpToDate {
+		fmt.Fprintf(w, "\nAlready on the latest EKS version (%s). Nothing to upgrade.\n", r.Cluster.CurrentVersion)
 		return
 	}
 
-	sorted := slices.Clone(r.Results)
-	slices.SortStableFunc(sorted, func(a, b *checks.CheckResult) int { return statusOrder[a.Status] - statusOrder[b.Status] })
-
-	for _, res := range sorted {
-		icon, c := statusStyle(res.Status)
-		note := res.Message
-		if n := countNonInfo(res.Findings); n > 0 {
-			note = plural(n, "finding")
-		}
-		fmt.Fprintf(w, "  %s %-38s %s\n", c.Sprintf("%s %-6s", icon, res.Status), res.Title, dim.Sprint(note))
+	section(w, "CHECKS")
+	for _, c := range r.Checks {
+		icon, col := statusIcon(c.Status)
+		fmt.Fprintf(w, "  %s  %-*s%s\n", col.Sprint(icon), checkWidth, c.Name, c.Summary)
 	}
 
-	for _, res := range sorted {
-		if res.Status != checks.StatusBlock && res.Status != checks.StatusWarn && res.Status != checks.StatusError {
-			continue
-		}
-		_, c := statusStyle(res.Status)
-		title := fmt.Sprintf("── %s ── %s ", res.Title, res.Status)
-		fmt.Fprintf(w, "\n%s\n", c.Sprint(title+strings.Repeat("─", max(0, boxWidth-utf8.RuneCountInString(title)))))
-		if res.Status == checks.StatusError {
-			fmt.Fprintf(w, "\n  %s\n", res.Message)
-			continue
-		}
-		for _, f := range res.Findings {
-			if f.Plan {
-				continue
+	findings(w, r, checks.Block, "BLOCKERS", "✗", red)
+	findings(w, r, checks.Warn, "WARNINGS", "!", yellow)
+
+	if len(r.Steps) > 0 {
+		section(w, "UPGRADE STEPS")
+		for i, st := range r.Steps {
+			end := "."
+			if len(st.Items) > 0 || len(st.Notes) > 0 {
+				end = ":"
 			}
-			fmt.Fprintln(w)
-			fmt.Fprintf(w, "  %s %s\n", severityColor(f.Severity).Sprintf("%-7s", f.Severity), f.Resource)
-			if f.Namespace != "" {
-				fmt.Fprintf(w, "          namespace: %s\n", f.Namespace)
+			fmt.Fprintf(w, "  %d. %s%s\n", i+1, st.Title, end)
+			width := 0
+			for _, it := range st.Items {
+				width = max(width, utf8.RuneCountInString(it.Name))
 			}
-			fmt.Fprintf(w, "          %s\n", f.Message)
-			if f.Remediation != "" {
-				fmt.Fprintf(w, "          → %s\n", f.Remediation)
+			for _, it := range st.Items {
+				if it.Name == "" {
+					fmt.Fprintf(w, "       %s\n", it.Command)
+					continue
+				}
+				fmt.Fprintf(w, "       %-*s  %s → %s\n", width, it.Name, it.From, it.To)
+				if it.Command != "" {
+					fmt.Fprintf(w, "         %s\n", it.Command)
+				}
+			}
+			for _, n := range st.Notes {
+				fmt.Fprintf(w, "     %s\n", n)
 			}
 		}
 	}
 
-	upgradePlan(w, sorted)
-
-	fmt.Fprintln(w)
-	verdict, vc := "READY", readyBG
-	if !r.Ready {
-		verdict, vc = "NOT READY", notReady
+	if len(r.Downtime) > 0 {
+		section(w, "DOWNTIME WHILE NODES ROTATE")
+		width := 0
+		for _, d := range r.Downtime {
+			width = max(width, utf8.RuneCountInString(d.Resource))
+		}
+		for _, d := range r.Downtime {
+			fmt.Fprintf(w, "  %-*s   %s\n", width, d.Resource, d.Reason)
+		}
 	}
-	counts := fmt.Sprintf("%d BLOCK · %d WARN · %d PASS · %d SKIP · %d ERROR",
-		engine.Count(r.Results, checks.StatusBlock), engine.Count(r.Results, checks.StatusWarn),
-		engine.Count(r.Results, checks.StatusPass), engine.Count(r.Results, checks.StatusSkip),
-		engine.Count(r.Results, checks.StatusError))
-	fmt.Fprintf(w, "  Score: %d/100  %s\n  %s\n  %s\n", r.Score, vc.Sprintf(" %s ", verdict), counts, advice(r))
+
+	counts := []string{checks.Plural(r.Count(checks.Block), "blocker"), checks.Plural(r.Count(checks.Warn), "warning")}
+	if n := r.NotChecked(); n > 0 {
+		counts = append(counts, fmt.Sprintf("%d not checked", n))
+	}
+	fmt.Fprintf(w, "\n%s  %s · %s    exit code %d\n", bold.Sprint("RESULT"), resultColor(r.Result).Sprint(strings.ReplaceAll(r.Result, "_", " ")), strings.Join(counts, " · "), r.ExitCode)
 }
 
-// upgradePlan lists the recommendations. They do not affect the score.
-func upgradePlan(w io.Writer, results []*checks.CheckResult) {
-	var plan []checks.Finding
-	for _, res := range results {
-		for _, f := range res.Findings {
-			if f.Plan {
-				plan = append(plan, f)
-			}
+func section(w io.Writer, title string) {
+	fmt.Fprintln(w)
+	bold.Fprintln(w, title)
+}
+
+func fact(w io.Writer, label string, lines ...string) {
+	for i, l := range lines {
+		if i == 0 {
+			fmt.Fprintf(w, "  %-*s%s\n", factWidth, label, l)
+		} else {
+			fmt.Fprintf(w, "  %-*s%s\n", factWidth, "", l)
 		}
 	}
-	if len(plan) == 0 {
+}
+
+func clusterSection(w io.Writer, c Cluster) {
+	v := c.CurrentVersion
+	if c.TargetVersion != "" {
+		v += " → " + c.TargetVersion
+	}
+	if c.LatestVersion != "" {
+		v += " (latest on EKS: " + c.LatestVersion + ")"
+	}
+	fact(w, "Version", v)
+
+	if s := c.Support; s != nil {
+		switch s.Status {
+		case "EXTENDED":
+			fact(w, "Support", fmt.Sprintf("extended since %s, ends %s (extra cost)", s.StandardSupportEnd, s.ExtendedSupportEnd))
+		case "UNSUPPORTED":
+			fact(w, "Support", "extended support ended "+s.ExtendedSupportEnd)
+		default:
+			fact(w, "Support", "standard until "+s.StandardSupportEnd)
+		}
+	}
+	if c.UpgradePolicy != "" {
+		fact(w, "Upgrade policy", c.UpgradePolicy)
+	}
+
+	if c.NodeGroups != nil {
+		lines := []string{"none"}
+		if len(c.NodeGroups) > 0 {
+			lines = nil
+			width := 0
+			for _, g := range c.NodeGroups {
+				width = max(width, utf8.RuneCountInString(g.Name))
+			}
+			for _, g := range c.NodeGroups {
+				l := fmt.Sprintf("%-*s  %s  %s %s", width, g.Name, checks.Plural(g.Nodes, "node"), g.AMIType, g.ReleaseVersion)
+				if g.AvailabilityZones > 0 {
+					l += fmt.Sprintf("  %d AZs", g.AvailabilityZones)
+				}
+				lines = append(lines, l)
+			}
+		}
+		fact(w, "Node groups", lines...)
+	}
+
+	if k := c.Karpenter; k != nil {
+		if !k.Installed {
+			fact(w, "Karpenter", "not installed")
+		} else {
+			parts := []string{k.Version}
+			if len(k.NodePools) > 0 {
+				parts = append(parts, "NodePool "+strings.Join(k.NodePools, ", "))
+			}
+			if len(k.EC2NodeClasses) > 0 {
+				var ncs []string
+				for _, name := range k.EC2NodeClasses {
+					ncs = append(ncs, fmt.Sprintf("%s (%s)", name, strings.Join(k.AMISelectors[name], ", ")))
+				}
+				parts = append(parts, "EC2NodeClass "+strings.Join(ncs, ", "))
+			}
+			fact(w, "Karpenter", strings.Join(parts, " · "))
+		}
+	}
+
+	if c.SelfManagedNodes != nil && c.FargatePods != nil {
+		fact(w, "Other nodes", fmt.Sprintf("%d self-managed · %d on Fargate", *c.SelfManagedNodes, *c.FargatePods))
+	}
+
+	if c.Addons != nil {
+		var items []string
+		for _, a := range c.Addons {
+			item := a.Name + " " + a.Version
+			if !a.Managed {
+				item += " (self-managed)"
+			}
+			items = append(items, item)
+		}
+		if len(items) == 0 {
+			items = []string{"none"}
+		}
+		fact(w, "Add-ons", wrap(items, " · ", lineWidth-2-factWidth)...)
+	}
+
+	if c.InsightsRefreshedAt != nil {
+		fact(w, "Insights", "last refreshed "+c.InsightsRefreshedAt.Format("2006-01-02 15:04 UTC"))
+	}
+}
+
+// wrap joins items with sep into lines of at most width runes; an item is never split.
+func wrap(items []string, sep string, width int) []string {
+	var lines []string
+	cur := ""
+	for _, it := range items {
+		switch {
+		case cur == "":
+			cur = it
+		case utf8.RuneCountInString(cur+sep+it) <= width:
+			cur += sep + it
+		default:
+			lines = append(lines, cur)
+			cur = it
+		}
+	}
+	return append(lines, cur)
+}
+
+func findings(w io.Writer, r *Report, level checks.Level, title, icon string, col *color.Color) {
+	n := r.Count(level)
+	if n == 0 {
 		return
 	}
-	title := "── Upgrade plan "
-	fmt.Fprintf(w, "\n%s\n\n", bold.Sprint(title+strings.Repeat("─", boxWidth-utf8.RuneCountInString(title))))
-	for _, f := range plan {
-		fmt.Fprintf(w, "  %s\n", f.Resource)
-		if f.Namespace != "" {
-			fmt.Fprintf(w, "          namespace: %s\n", f.Namespace)
+	section(w, fmt.Sprintf("%s (%d)", title, n))
+	first := true
+	for _, f := range r.Findings {
+		if f.Level != level {
+			continue
 		}
-		fmt.Fprintf(w, "          %s\n", f.Message)
-		if f.Remediation != "" {
-			fmt.Fprintf(w, "          → %s\n", f.Remediation)
+		if !first {
+			fmt.Fprintln(w)
+		}
+		first = false
+		fmt.Fprintf(w, "  %s %s\n", col.Sprint(icon), f.Resource)
+		if f.Message != "" {
+			fmt.Fprintf(w, "    %s\n", f.Message)
+		}
+		for _, d := range f.Details {
+			fmt.Fprintf(w, "      %s\n", d)
+		}
+		if f.Fix != "" {
+			fmt.Fprintf(w, "    → %s\n", f.Fix)
 		}
 	}
 }
 
-func advice(r *engine.Report) string {
-	switch {
-	case engine.Count(r.Results, checks.StatusBlock) > 0:
-		return "Resolve all BLOCK findings before upgrading."
-	case engine.Count(r.Results, checks.StatusError) > 0:
-		return "Some checks failed to run; readiness is unknown."
-	case engine.Count(r.Results, checks.StatusWarn) > 0:
-		return "Review WARN findings before upgrading."
-	}
-	return "No issues found."
-}
-
-func box(w io.Writer, c *color.Color, lines []string) {
-	c.Fprintln(w, "╭"+strings.Repeat("─", boxWidth)+"╮")
-	for _, l := range lines {
-		pad := max(0, boxWidth-2-utf8.RuneCountInString(l))
-		c.Fprintln(w, "│  "+l+strings.Repeat(" ", pad)+"│")
-	}
-	c.Fprintln(w, "╰"+strings.Repeat("─", boxWidth)+"╯")
-}
-
-func statusStyle(s checks.Status) (string, *color.Color) {
+func statusIcon(s checks.Status) (string, *color.Color) {
 	switch s {
-	case checks.StatusBlock:
-		return "■", red
+	case checks.StatusOK:
+		return "✓", green
 	case checks.StatusWarn:
-		return "●", yellow
-	case checks.StatusPass:
-		return "✔", green
-	case checks.StatusError:
-		return "✖", red
+		return "!", yellow
+	case checks.StatusBlock:
+		return "✗", red
+	case checks.StatusNotChecked:
+		return "?", cyan
 	}
-	return "○", gray
+	return "–", gray
 }
 
-func severityColor(s checks.Severity) *color.Color {
-	switch s {
-	case checks.SeverityBlock:
+func resultColor(result string) *color.Color {
+	switch result {
+	case NotReady:
 		return red
-	case checks.SeverityHigh:
-		return yellow
-	case checks.SeverityMedium:
+	case Incomplete:
 		return cyan
+	case ReadyWithWarnings:
+		return yellow
 	}
-	return dim
-}
-
-func countNonInfo(fs []checks.Finding) int {
-	n := 0
-	for _, f := range fs {
-		if f.Severity > checks.SeverityInfo {
-			n++
-		}
-	}
-	return n
-}
-
-func plural(n int, word string) string {
-	if n == 1 {
-		return "1 " + word
-	}
-	return fmt.Sprintf("%d %ss", n, word)
+	return green
 }
