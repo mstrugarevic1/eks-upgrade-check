@@ -146,6 +146,19 @@ func TestVersionCheck(t *testing.T) {
 	}
 }
 
+func TestVersionCheckWithoutDescribeCluster(t *testing.T) {
+	s := snap()
+	s.Errors[cluster.SourceEKSCluster] = errors.New("describe cluster failed")
+	s.Versions = map[string]ekstypes.ClusterVersionInformation{"1.29": {
+		EndOfStandardSupportDate: ptr(time.Date(2027, 7, 29, 0, 0, 0, 0, time.UTC)),
+	}}
+	for _, r := range Run(s) {
+		if r.Check == versionCheck.Name && (r.Status != StatusOK || r.Summary != "1.29, standard support until 2027-07-29") {
+			t.Fatalf("version check: %+v", r)
+		}
+	}
+}
+
 func TestInsightsCheck(t *testing.T) {
 	s := snap()
 	s.Insights = []cluster.Insight{

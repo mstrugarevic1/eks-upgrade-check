@@ -14,7 +14,7 @@ const warnBefore = 90 * 24 * time.Hour
 
 var versionCheck = Check{
 	Name:  "Version and support",
-	Needs: []cluster.Source{cluster.SourceEKSCluster, cluster.SourceEKSVersions},
+	Needs: []cluster.Source{cluster.SourceEKSVersions},
 	Run:   checkVersion,
 }
 
