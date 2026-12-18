@@ -148,8 +148,13 @@ func finish(r *Result) {
 }
 
 // Reason shortens a collection error. AWS errors become the error code and the IAM
-// action, such as "AccessDeniedException (servicequotas:GetServiceQuota)".
+// action, such as "AccessDeniedException (servicequotas:GetServiceQuota)". When AWS
+// can't be used at all, the reason is shown once in the CLUSTER section.
 func Reason(err error) string {
+	var unavailable *cluster.AWSUnavailableError
+	if errors.As(err, &unavailable) {
+		return "no AWS access (see CLUSTER)"
+	}
 	var ce *cluster.CallError
 	var ae smithy.APIError
 	if errors.As(err, &ce) && errors.As(err, &ae) {

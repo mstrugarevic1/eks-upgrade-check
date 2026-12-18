@@ -37,19 +37,27 @@ type Report struct {
 // Cluster holds the facts about the cluster. Facts whose source failed to collect
 // are left out (null in JSON).
 type Cluster struct {
-	Name                string      `json:"name,omitempty"`
-	Region              string      `json:"region,omitempty"`
-	CurrentVersion      string      `json:"current_version"`
-	TargetVersion       string      `json:"target_version,omitempty"`
-	LatestVersion       string      `json:"latest_version,omitempty"`
-	Support             *Support    `json:"support"`
-	UpgradePolicy       string      `json:"upgrade_policy,omitempty"`
-	NodeGroups          []NodeGroup `json:"node_groups"`
-	Karpenter           *Karpenter  `json:"karpenter"`
-	SelfManagedNodes    *int        `json:"self_managed_nodes"`
-	FargatePods         *int        `json:"fargate_pods"`
-	Addons              []Addon     `json:"addons"`
-	InsightsRefreshedAt *time.Time  `json:"insights_refreshed_at"`
+	AWSIdentity         *AWSIdentity `json:"aws_identity"`
+	AWSError            string       `json:"aws_error,omitempty"` // why AWS could not be used
+	Name                string       `json:"name,omitempty"`
+	Region              string       `json:"region,omitempty"`
+	CurrentVersion      string       `json:"current_version"`
+	TargetVersion       string       `json:"target_version,omitempty"`
+	LatestVersion       string       `json:"latest_version,omitempty"`
+	Support             *Support     `json:"support"`
+	UpgradePolicy       string       `json:"upgrade_policy,omitempty"`
+	NodeGroups          []NodeGroup  `json:"node_groups"`
+	Karpenter           *Karpenter   `json:"karpenter"`
+	SelfManagedNodes    *int         `json:"self_managed_nodes"`
+	FargatePods         *int         `json:"fargate_pods"`
+	Addons              []Addon      `json:"addons"`
+	InsightsRefreshedAt *time.Time   `json:"insights_refreshed_at"`
+}
+
+// AWSIdentity is the identity of the AWS credentials used for the scan.
+type AWSIdentity struct {
+	Account string `json:"account"`
+	ARN     string `json:"arn"`
 }
 
 // Support is the EKS support status of the current version.
@@ -179,6 +187,13 @@ func clusterFacts(s *cluster.Snapshot) Cluster {
 		LatestVersion:  s.Latest,
 	}
 	ok := func(srcs ...cluster.Source) bool { return s.Failed(srcs...) == nil }
+
+	if id := s.AWSIdentity; id != nil {
+		c.AWSIdentity = &AWSIdentity{Account: id.Account, ARN: id.ARN}
+	}
+	if s.AWSError != nil {
+		c.AWSError = s.AWSError.Reason
+	}
 
 	if ok(cluster.SourceEKSVersions) {
 		c.Support = support(s)

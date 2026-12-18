@@ -12,6 +12,7 @@ Sample data from the report's golden test, not a scan of a real cluster:
 eks-upgrade-check · prod · eu-west-1 · context prod · 2026-12-15 14:32 UTC
 
 CLUSTER
+  AWS identity    arn:aws:sts::123456789012:assumed-role/admin/miro
   Version         1.34 → 1.35 (latest on EKS: 1.36)
   Support         extended since 2026-12-02, ends 2027-12-02 (extra cost)
   Upgrade policy  EXTENDED
@@ -157,6 +158,8 @@ Version and support, Upgrade Insights, Add-ons, Node AMIs, Subnets, ENI quota an
 ## Permissions
 
 The tool uses your kubeconfig identity and the default AWS credential chain.
+
+Before any other AWS call, it calls `sts:GetCallerIdentity`, which needs no IAM permission, and shows the identity in CLUSTER. When the credentials are missing or invalid, or belong to a different account than the cluster's ARN, it shows one message in CLUSTER, makes no other AWS call, and reports every AWS-based check as not checked. The Kubernetes checks still run.
 
 - IAM: [deploy/iam-policy.json](deploy/iam-policy.json) lists the read-only actions the tool calls. `ssm:GetParameter` is limited to the public parameters under `/aws/service/`.
 - Kubernetes: [deploy/clusterrole.yaml](deploy/clusterrole.yaml) grants get and list on exactly the resources the tool reads, bound to the group `eks-upgrade-check`. It does not grant access to Secrets.

@@ -1,6 +1,7 @@
 eks-upgrade-check · prod · eu-west-1 · context prod · 2026-12-15 14:32 UTC
 
 CLUSTER
+  AWS identity    arn:aws:sts::123456789012:assumed-role/admin/miro
   Version         1.34 → 1.35 (latest on EKS: 1.36)
   Support         extended since 2026-12-02, ends 2027-12-02 (extra cost)
   Upgrade policy  EXTENDED

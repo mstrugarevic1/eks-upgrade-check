@@ -69,6 +69,13 @@ func TestRunNotChecked(t *testing.T) {
 	if r := got["Fargate"]; r.Status != StatusNotChecked || !strings.Contains(r.Summary, "--cluster and --region") {
 		t.Fatalf("Fargate: %+v", r)
 	}
+
+	s.Errors[cluster.SourceInsights] = &cluster.AWSUnavailableError{Reason: "no valid AWS credentials (ExpiredTokenException)"}
+	for _, r := range Run(s) {
+		if r.Check == "Upgrade Insights" && r.Summary != "not checked: no AWS access (see CLUSTER)" {
+			t.Fatalf("insights: %+v", r)
+		}
+	}
 }
 
 func TestFinishSortsAndCounts(t *testing.T) {

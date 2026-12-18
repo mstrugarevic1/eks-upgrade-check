@@ -2,6 +2,7 @@ package report
 
 import (
 	"bytes"
+	"encoding/json"
 	"flag"
 	"os"
 	"path/filepath"
@@ -87,6 +88,7 @@ func sampleSnapshot() *cluster.Snapshot {
 		Target:      "1.35",
 		Latest:      "1.36",
 
+		AWSIdentity: &cluster.AWSIdentity{Account: "123456789012", ARN: "arn:aws:sts::123456789012:assumed-role/admin/miro"},
 		Cluster: &ekstypes.Cluster{
 			UpgradePolicy:      &ekstypes.UpgradePolicyResponse{SupportType: ekstypes.SupportTypeExtended},
 			ResourcesVpcConfig: &ekstypes.VpcConfigResponse{SubnetIds: []string{"subnet-0c1", "subnet-0c2"}},
@@ -182,6 +184,46 @@ func TestTerminalGolden(t *testing.T) {
 	var b bytes.Buffer
 	Terminal(&b, build(sampleSnapshot()))
 	golden(t, "terminal.golden", b.Bytes())
+}
+
+// noAWSSnapshot is the sample cluster scanned with expired AWS credentials.
+func noAWSSnapshot() *cluster.Snapshot {
+	s := sampleSnapshot()
+	s.AWSIdentity, s.Cluster, s.Versions, s.Latest = nil, nil, nil, ""
+	s.Insights, s.Addons, s.SelfManagedAddons, s.NodeGroups, s.Subnets = nil, nil, nil, nil, nil
+	s.AWSError = &cluster.AWSUnavailableError{Reason: `no valid AWS credentials (ExpiredTokenException); run "aws sso login" or set AWS_PROFILE`}
+	s.Errors = map[cluster.Source]error{}
+	for _, src := range cluster.AWSSources {
+		s.Errors[src] = s.AWSError
+	}
+	return s
+}
+
+func TestTerminalNoAWSGolden(t *testing.T) {
+	color.NoColor = true
+	var b bytes.Buffer
+	Terminal(&b, build(noAWSSnapshot()))
+	golden(t, "terminal_noaws.golden", b.Bytes())
+}
+
+func TestJSONNoAWS(t *testing.T) {
+	var b bytes.Buffer
+	if err := JSON(&b, build(noAWSSnapshot())); err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Cluster struct {
+			AWSIdentity *AWSIdentity `json:"aws_identity"`
+			AWSError    string       `json:"aws_error"`
+		} `json:"cluster"`
+	}
+	if err := json.Unmarshal(b.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Cluster.AWSIdentity != nil || !strings.HasPrefix(out.Cluster.AWSError, "no valid AWS credentials") ||
+		!strings.Contains(b.String(), `"aws_identity": null`) {
+		t.Fatalf("unexpected JSON:\n%s", b.String())
+	}
 }
 
 func TestJSONGolden(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/servicequotas"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -351,19 +352,96 @@ func TestKarpenter(t *testing.T) {
 
 func TestParseClusterName(t *testing.T) {
 	cases := []struct {
-		in, name, region string
-		ok               bool
+		in, name, region, account string
+		ok                        bool
 	}{
-		{"arn:aws:eks:eu-west-1:123456789012:cluster/prod", "prod", "eu-west-1", true},
-		{"prod.us-east-1.eksctl.io", "prod", "us-east-1", true},
-		{"kind-kind", "", "", false},
-		{"arn:aws:iam::123456789012:role/x", "", "", false},
+		{"arn:aws:eks:eu-west-1:123456789012:cluster/prod", "prod", "eu-west-1", "123456789012", true},
+		{"prod.us-east-1.eksctl.io", "prod", "us-east-1", "", true},
+		{"kind-kind", "", "", "", false},
+		{"arn:aws:iam::123456789012:role/x", "", "", "", false},
 	}
 	for _, c := range cases {
-		name, region, ok := ParseClusterName(c.in)
-		if name != c.name || region != c.region || ok != c.ok {
-			t.Errorf("ParseClusterName(%q) = %q, %q, %v", c.in, name, region, ok)
+		name, region, account, ok := ParseClusterName(c.in)
+		if name != c.name || region != c.region || account != c.account || ok != c.ok {
+			t.Errorf("ParseClusterName(%q) = %q, %q, %q, %v", c.in, name, region, account, ok)
 		}
+	}
+}
+
+type stubSTS struct {
+	account string
+	err     error
+}
+
+func (f stubSTS) GetCallerIdentity(context.Context, *sts.GetCallerIdentityInput, ...func(*sts.Options)) (*sts.GetCallerIdentityOutput, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &sts.GetCallerIdentityOutput{Account: &f.account, Arn: awssdk.String("arn:aws:sts::" + f.account + ":assumed-role/admin/miro")}, nil
+}
+
+// TestAWSUnavailable checks that a failed identity check fails every AWS source with
+// one error and makes no other AWS call: the EKS, EC2, SSM and quota clients are nil
+// and panic when called.
+func TestAWSUnavailable(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		sts     stubSTS
+		account string
+		reason  string
+	}{
+		{"API error", stubSTS{err: &smithy.GenericAPIError{Code: "ExpiredTokenException", Message: "expired"}}, "",
+			`no valid AWS credentials (ExpiredTokenException); run "aws sso login" or set AWS_PROFILE`},
+		{"credential error", stubSTS{err: errors.New("failed to refresh cached credentials, the SSO session has expired or is invalid and needs a new login\nmore")}, "",
+			`no valid AWS credentials (failed to refresh cached credentials, the SSO session has expired or is invalid…); run "aws sso login" or set AWS_PROFILE`},
+		{"account mismatch", stubSTS{account: "111111111111"}, "222222222222",
+			"AWS credentials are for account 111111111111, the cluster is in account 222222222222; set AWS_PROFILE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCollector(nil)
+			c.aws = &AWS{STS: tc.sts, ClusterName: "prod", Region: "eu-west-1"}
+			if err := c.collect(false, tc.account, nil); err != nil {
+				t.Fatal(err)
+			}
+			s := c.s
+			if s.AWSError == nil || s.AWSError.Reason != tc.reason || s.AWSIdentity != nil {
+				t.Fatalf("AWSError = %v, identity %v", s.AWSError, s.AWSIdentity)
+			}
+			for _, src := range AWSSources {
+				if s.Errors[src] != error(s.AWSError) {
+					t.Errorf("%s: %v", src, s.Errors[src])
+				}
+			}
+			if s.Errors[SourceNodes] != nil || s.Latest != "" {
+				t.Fatalf("Kubernetes sources must still run; errors %v", s.Errors)
+			}
+		})
+	}
+}
+
+func TestAWSIdentity(t *testing.T) {
+	c := newCollector(nil)
+	c.aws.STS = stubSTS{account: "123456789012"}
+	if u := c.identity("123456789012"); u != nil {
+		t.Fatal(u)
+	}
+	if id := c.s.AWSIdentity; id == nil || id.Account != "123456789012" || id.ARN != "arn:aws:sts::123456789012:assumed-role/admin/miro" {
+		t.Fatalf("identity %+v", id)
+	}
+	// Unknown cluster account (eksctl name): no account check.
+	c = newCollector(nil)
+	c.aws.STS = stubSTS{account: "1"}
+	if u := c.identity(""); u != nil {
+		t.Fatal(u)
+	}
+}
+
+func TestOneLine(t *testing.T) {
+	if got := OneLine("first line\nsecond", 80); got != "first line" {
+		t.Fatal(got)
+	}
+	if got := OneLine(strings.Repeat("x", 120), 100); len([]rune(got)) != 100 || !strings.HasSuffix(got, "…") {
+		t.Fatal(got)
 	}
 }
 

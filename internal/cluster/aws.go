@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/servicequotas"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -53,8 +54,14 @@ type SSMAPI interface {
 	GetParameter(context.Context, *ssm.GetParameterInput, ...func(*ssm.Options)) (*ssm.GetParameterOutput, error)
 }
 
+// STSAPI is the subset of the STS API used to check the credentials.
+type STSAPI interface {
+	GetCallerIdentity(context.Context, *sts.GetCallerIdentityInput, ...func(*sts.Options)) (*sts.GetCallerIdentityOutput, error)
+}
+
 // AWS holds read-only AWS access for one EKS cluster.
 type AWS struct {
+	STS         STSAPI
 	EKS         EKSAPI
 	EC2         EC2API
 	Quotas      QuotasAPI
@@ -70,6 +77,7 @@ func NewAWS(ctx context.Context, clusterName, region string) (*AWS, error) {
 		return nil, fmt.Errorf("load AWS config: %w", err)
 	}
 	return &AWS{
+		STS:         sts.NewFromConfig(cfg),
 		EKS:         eks.NewFromConfig(cfg),
 		EC2:         ec2.NewFromConfig(cfg),
 		Quotas:      servicequotas.NewFromConfig(cfg),
@@ -79,24 +87,25 @@ func NewAWS(ctx context.Context, clusterName, region string) (*AWS, error) {
 	}, nil
 }
 
-// ParseClusterName extracts the EKS cluster name and region from a kubeconfig
-// cluster entry. It understands aws-cli ARNs and eksctl names.
-func ParseClusterName(s string) (name, region string, ok bool) {
+// ParseClusterName extracts the EKS cluster name, region and account ID from a
+// kubeconfig cluster entry. It understands aws-cli ARNs and eksctl names; eksctl
+// names have no account ID.
+func ParseClusterName(s string) (name, region, account string, ok bool) {
 	// arn:aws:eks:eu-west-1:123456789012:cluster/prod
 	if strings.HasPrefix(s, "arn:") {
 		parts := strings.SplitN(s, ":", 6)
 		if len(parts) == 6 && parts[2] == "eks" && strings.HasPrefix(parts[5], "cluster/") {
-			return strings.TrimPrefix(parts[5], "cluster/"), parts[3], true
+			return strings.TrimPrefix(parts[5], "cluster/"), parts[3], parts[4], true
 		}
-		return "", "", false
+		return "", "", "", false
 	}
 	// prod.eu-west-1.eksctl.io
 	if rest, found := strings.CutSuffix(s, ".eksctl.io"); found {
 		if i := strings.LastIndex(rest, "."); i > 0 {
-			return rest[:i], rest[i+1:], true
+			return rest[:i], rest[i+1:], "", true
 		}
 	}
-	return "", "", false
+	return "", "", "", false
 }
 
 func (c *collector) eksVersions() {

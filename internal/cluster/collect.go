@@ -2,11 +2,16 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strings"
 	"time"
 
+	awssdk "github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/aws/smithy-go"
 	"k8s.io/apimachinery/pkg/util/version"
 )
 
@@ -46,40 +51,112 @@ func Collect(ctx context.Context, opt Options) (*Snapshot, error) {
 		return nil, err
 	}
 
-	s.ClusterName, s.Region, _ = ParseClusterName(kube.Cluster)
+	name, region, account, _ := ParseClusterName(kube.Cluster)
+	s.ClusterName, s.Region = name, region
 	if opt.ClusterName != "" {
 		s.ClusterName = opt.ClusterName
 	}
 	if opt.Region != "" {
 		s.Region = opt.Region
 	}
-	var aws *AWS
-	if s.ClusterName == "" || s.Region == "" {
-		err = fmt.Errorf("cannot read the EKS cluster name and region from kubeconfig cluster %q; pass --cluster and --region", kube.Cluster)
-	} else {
-		aws, err = NewAWS(ctx, s.ClusterName, s.Region)
-	}
-	if err != nil {
-		for _, src := range AWSSources {
-			s.Errors[src] = err
-		}
+	if s.ClusterName != name {
+		account = "" // the kubeconfig ARN is for another cluster
 	}
 
-	c := &collector{ctx: ctx, s: s, kube: kube, aws: aws}
-	if aws != nil {
+	c := &collector{ctx: ctx, s: s, kube: kube}
+	var unavailable *AWSUnavailableError
+	if s.ClusterName == "" || s.Region == "" {
+		unavailable = &AWSUnavailableError{Reason: fmt.Sprintf("cannot read the EKS cluster name and region from kubeconfig cluster %q; pass --cluster and --region", kube.Cluster)}
+	} else if c.aws, err = NewAWS(ctx, s.ClusterName, s.Region); err != nil {
+		slog.Debug("aws setup failed", "error", err)
+		unavailable = credentialsError(err)
+	}
+	if err := c.collect(opt.Target != "", account, unavailable); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// AWSUnavailableError means no AWS call can succeed, so none is made after it.
+type AWSUnavailableError struct{ Reason string }
+
+func (e *AWSUnavailableError) Error() string { return e.Reason }
+
+func credentialsError(err error) *AWSUnavailableError {
+	code := ""
+	var ae smithy.APIError
+	if errors.As(err, &ae) {
+		code = ae.ErrorCode()
+	} else {
+		var ce *CallError
+		if errors.As(err, &ce) {
+			err = ce.Err
+		}
+		code = OneLine(err.Error(), 80)
+	}
+	return &AWSUnavailableError{Reason: fmt.Sprintf(`no valid AWS credentials (%s); run "aws sso login" or set AWS_PROFILE`, code)}
+}
+
+// collect runs every collector after the cluster version is known. unavailable is
+// set when AWS can't be used; otherwise the caller identity is checked first.
+// explicitTarget means the target came from --target-version.
+func (c *collector) collect(explicitTarget bool, clusterAccount string, unavailable *AWSUnavailableError) error {
+	s := c.s
+	if unavailable == nil {
+		unavailable = c.identity(clusterAccount)
+	}
+	if unavailable != nil {
+		s.AWSError = unavailable
+		for _, src := range AWSSources {
+			s.Errors[src] = unavailable
+		}
+		c.aws = nil
+	}
+	if c.aws != nil {
 		c.eksVersions()
 		if s.Latest != "" {
 			latest := version.MustParseMajorMinor(s.Latest)
 			if version.MustParseMajorMinor(s.Target).GreaterThan(latest) {
-				if opt.Target != "" {
-					return nil, fmt.Errorf("%s is not available on EKS yet (latest: %s)", s.Target, s.Latest)
+				if explicitTarget {
+					return fmt.Errorf("%s is not available on EKS yet (latest: %s)", s.Target, s.Latest)
 				}
 				s.Target = "" // already on the latest version
 			}
 		}
 	}
 	c.run()
-	return s, nil
+	return nil
+}
+
+// identity checks the AWS credentials with sts:GetCallerIdentity, which needs no
+// IAM permission, and that they belong to the cluster's account.
+func (c *collector) identity(clusterAccount string) *AWSUnavailableError {
+	var id AWSIdentity
+	ok := c.call(SourceAWSIdentity, "sts:GetCallerIdentity", func() (int, error) {
+		out, err := c.aws.STS.GetCallerIdentity(c.ctx, &sts.GetCallerIdentityInput{})
+		if err != nil {
+			return 0, err
+		}
+		id = AWSIdentity{Account: awssdk.ToString(out.Account), ARN: awssdk.ToString(out.Arn)}
+		return 1, nil
+	})
+	if !ok {
+		return credentialsError(c.s.Errors[SourceAWSIdentity])
+	}
+	if clusterAccount != "" && id.Account != clusterAccount {
+		return &AWSUnavailableError{Reason: fmt.Sprintf("AWS credentials are for account %s, the cluster is in account %s; set AWS_PROFILE", id.Account, clusterAccount)}
+	}
+	c.s.AWSIdentity = &id
+	return nil
+}
+
+// OneLine returns the first line of s, cut to at most max runes with "…".
+func OneLine(s string, max int) string {
+	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
+	if r := []rune(s); len(r) > max {
+		return string(r[:max-1]) + "…"
+	}
+	return s
 }
 
 var minorRe = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)

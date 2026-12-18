@@ -27,6 +27,7 @@ const (
 	SourceKarpenter    Source = "karpenter"
 
 	// AWS
+	SourceAWSIdentity Source = "aws-identity" // sts:GetCallerIdentity; checked before any other AWS call
 	SourceEKSCluster  Source = "eks-cluster"
 	SourceEKSVersions Source = "eks-versions"
 	SourceInsights    Source = "insights"
@@ -51,6 +52,8 @@ type Snapshot struct {
 	Current, Target, Latest      string // "1.34"; Target is "" when already on Latest; Latest is "" when unknown
 
 	// AWS
+	AWSIdentity       *AWSIdentity         // caller identity; nil when AWS is unavailable
+	AWSError          *AWSUnavailableError // why no AWS call was made; nil when AWS is available
 	Cluster           *ekstypes.Cluster
 	Versions          map[string]ekstypes.ClusterVersionInformation
 	Insights          []Insight
@@ -83,6 +86,11 @@ func (s *Snapshot) Failed(srcs ...Source) error {
 		}
 	}
 	return nil
+}
+
+// AWSIdentity is the identity of the AWS credentials.
+type AWSIdentity struct {
+	Account, ARN string
 }
 
 // Insight is an EKS upgrade insight for the target version.

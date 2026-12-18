@@ -115,6 +115,12 @@ func fact(w io.Writer, label string, lines ...string) {
 }
 
 func clusterSection(w io.Writer, c Cluster) {
+	switch {
+	case c.AWSIdentity != nil:
+		fact(w, "AWS identity", c.AWSIdentity.ARN)
+	case c.AWSError != "":
+		fact(w, "AWS", "not available: "+c.AWSError)
+	}
 	v := c.CurrentVersion
 	if c.TargetVersion != "" {
 		v += " → " + c.TargetVersion
