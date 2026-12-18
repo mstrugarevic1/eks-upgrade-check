@@ -1,42 +1,41 @@
-# Read-only identity for running eks-upgrade-check in a cluster or CI.
+# Read-only access for eks-upgrade-check, bound to the Kubernetes group
+# "eks-upgrade-check". Map an IAM role to the group with an EKS access entry:
+#   aws eks create-access-entry --cluster-name <cluster> --principal-arn <role-arn> --kubernetes-groups eks-upgrade-check
 # Resources are listed explicitly: a wildcard "list" would also allow reading every Secret.
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: eks-upgrade-check
-  namespace: kube-system
----
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: eks-upgrade-check
 rules:
-  - nonResourceURLs: [/version, /metrics, /api, /api/*, /apis, /apis/*]
+  - nonResourceURLs: [/version]
     verbs: [get]
   - apiGroups: [""]
     resources: [nodes, pods, namespaces]
+    verbs: [list]
+  - apiGroups: [apps]
+    resources: [deployments]
     verbs: [get, list]
   - apiGroups: [apps]
-    resources: [deployments, daemonsets, statefulsets]
-    verbs: [get, list]
+    resources: [statefulsets]
+    verbs: [list]
+  # Self-managed kube-proxy and aws-node in kube-system.
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    verbs: [get]
   - apiGroups: [policy]
     resources: [poddisruptionbudgets]
-    verbs: [get, list]
+    verbs: [list]
   - apiGroups: [admissionregistration.k8s.io]
     resources: [validatingwebhookconfigurations, mutatingwebhookconfigurations]
-    verbs: [get, list]
+    verbs: [list]
   - apiGroups: [discovery.k8s.io]
     resources: [endpointslices]
-    verbs: [get, list]
-  - apiGroups: [karpenter.k8s.aws]
-    resources: [ec2nodeclasses]
-    verbs: [get, list]
+    verbs: [list]
   - apiGroups: [karpenter.sh]
     resources: [nodepools]
-    verbs: [get, list]
-  # Deprecated API annotation scan: resources from catalog/deprecations.yaml.
-  - apiGroups: [batch, autoscaling, policy, node.k8s.io, flowcontrol.apiserver.k8s.io, storage.k8s.io, events.k8s.io, discovery.k8s.io]
-    resources: [cronjobs, horizontalpodautoscalers, podsecuritypolicies, poddisruptionbudgets, runtimeclasses, flowschemas, prioritylevelconfigurations, csistoragecapacities, events, endpointslices]
+    verbs: [list]
+  - apiGroups: [karpenter.k8s.aws]
+    resources: [ec2nodeclasses]
     verbs: [list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -48,6 +47,6 @@ roleRef:
   kind: ClusterRole
   name: eks-upgrade-check
 subjects:
-  - kind: ServiceAccount
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
     name: eks-upgrade-check
-    namespace: kube-system
