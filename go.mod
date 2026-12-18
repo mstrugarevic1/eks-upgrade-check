@@ -9,12 +9,12 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/eks v1.108.0
 	github.com/aws/aws-sdk-go-v2/service/servicequotas v1.45.0
 	github.com/aws/aws-sdk-go-v2/service/ssm v1.86.0
+	github.com/aws/smithy-go v1.30.1
 	github.com/fatih/color v1.19.0
 	github.com/spf13/cobra v1.10.2
 	k8s.io/api v0.37.4
 	k8s.io/apimachinery v0.37.4
 	k8s.io/client-go v0.37.4
-	sigs.k8s.io/yaml v1.6.0
 )
 
 require (
@@ -29,7 +29,6 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sso v1.41.0 // indirect
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.0 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.0 // indirect
-	github.com/aws/smithy-go v1.30.1 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/emicklei/go-restful/v3 v3.13.0 // indirect
 	github.com/fxamacker/cbor/v2 v2.9.1 // indirect
@@ -76,4 +75,5 @@ require (
 	sigs.k8s.io/json v0.0.0-20250730193827-2d320260d730 // indirect
 	sigs.k8s.io/randfill v1.0.0 // indirect
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.2 // indirect
+	sigs.k8s.io/yaml v1.6.0 // indirect
 )

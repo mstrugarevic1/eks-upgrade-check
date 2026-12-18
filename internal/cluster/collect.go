@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/version"
@@ -81,6 +82,17 @@ func Collect(ctx context.Context, opt Options) (*Snapshot, error) {
 	return s, nil
 }
 
+var minorRe = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
+
+// ValidateTarget checks that a --target-version flag is a major.minor version such as 1.35.
+// version.ParseMajorMinor alone also accepts "1.3x" and "1.35.0".
+func ValidateTarget(flag string) error {
+	if !minorRe.MatchString(flag) {
+		return fmt.Errorf("--target-version %q is not a valid major.minor version", flag)
+	}
+	return nil
+}
+
 // pickTarget validates the --target-version flag; an empty flag means current + 1.
 func pickTarget(current, flag string) (string, error) {
 	cur := version.MustParseMajorMinor(current)
@@ -88,10 +100,10 @@ func pickTarget(current, flag string) (string, error) {
 	if flag == "" {
 		return next, nil
 	}
-	t, err := version.ParseMajorMinor(flag)
-	if err != nil {
-		return "", fmt.Errorf("--target-version %q is not a valid major.minor version", flag)
+	if err := ValidateTarget(flag); err != nil {
+		return "", err
 	}
+	t := version.MustParseMajorMinor(flag)
 	switch {
 	case !t.GreaterThan(cur):
 		return "", fmt.Errorf("cluster is on %s; --target-version must be newer", current)

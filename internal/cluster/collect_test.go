@@ -244,6 +244,8 @@ func TestPickTarget(t *testing.T) {
 		{"1.29", "", "cluster is on 1.29; --target-version must be newer"},
 		{"1.31", "", "EKS upgrades one minor version at a time; the next version is 1.30"},
 		{"latest", "", "not a valid major.minor version"},
+		{"1.3x", "", "not a valid major.minor version"},
+		{"1.30.0", "", "not a valid major.minor version"},
 	} {
 		got, err := pickTarget("1.29", tc.flag)
 		if got != tc.want || (tc.err == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.err)) {
