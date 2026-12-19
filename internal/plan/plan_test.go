@@ -177,3 +177,37 @@ func TestDowntime(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestNeedsUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		current, target string
+		want            bool
+	}{
+		{"v1.19.2-eksbuild.1", "v1.20.1-eksbuild.1", true},
+		{"v1.20.1-eksbuild.1", "v1.20.1-eksbuild.3", true},
+		{"v1.20.1-eksbuild.1", "v1.20.1-eksbuild.1", false},
+		{"v1.20.4-eksbuild.1", "v1.20.1-eksbuild.1", false}, // newer than the default
+		{"v1.20.1", "v1.20.1-eksbuild.1", false},
+		{"latest", "v1.20.1-eksbuild.1", true},
+		{"v1.20.1-eksbuild.1", "", false},
+	} {
+		if got := needsUpdate(tc.current, tc.target); got != tc.want {
+			t.Errorf("needsUpdate(%q, %q) = %v, want %v", tc.current, tc.target, got, tc.want)
+		}
+	}
+}
+
+func TestNodeGroupStepWithoutAMIRelease(t *testing.T) {
+	s := snap()
+	s.Errors[cluster.SourceAMIs] = errors.New("denied")
+	s.NodeGroups = []cluster.NodeGroup{{Name: "ng", AMIType: "AL2023_x86_64_STANDARD", ReleaseVersion: "1.34.2-20261101"}}
+	steps, _ := Build(s, nil)
+	if !slices.Equal(titles(steps), []string{"Upgrade the control plane to 1.35", "Update the managed node groups"}) {
+		t.Fatalf("titles: %q", titles(steps))
+	}
+	st := steps[1]
+	if len(st.Items) != 1 || len(st.Notes) != 1 ||
+		st.Items[0].Command != "aws eks update-nodegroup-version --region eu-west-1 --cluster-name prod --nodegroup-name ng --kubernetes-version 1.35" {
+		t.Fatalf("step: %+v", st)
+	}
+}

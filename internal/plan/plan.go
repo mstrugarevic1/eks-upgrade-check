@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/util/version"
+
 	"github.com/mstrugarevic1/eks-upgrade-check/internal/checks"
 	"github.com/mstrugarevic1/eks-upgrade-check/internal/cluster"
 )
@@ -101,7 +103,7 @@ func (b *builder) addons() {
 		if to == "" {
 			to = a.Latest
 		}
-		if to == "" || to == a.Version {
+		if !needsUpdate(a.Version, to) {
 			continue
 		}
 		st.Items = append(st.Items, Item{
@@ -113,7 +115,7 @@ func (b *builder) addons() {
 		}
 	}
 	for _, a := range s.SelfManagedAddons {
-		if a.Default != "" && a.Default != a.Tag {
+		if needsUpdate(a.Tag, a.Default) {
 			st.Notes = append(st.Notes, fmt.Sprintf("Self-managed %s: set the image tag to %s yourself.", a.Name, a.Default))
 		}
 	}
@@ -128,9 +130,23 @@ func (b *builder) addons() {
 	b.add(st)
 }
 
+// needsUpdate reports whether the plan should move an add-on from current to
+// target. It never suggests a downgrade; versions that don't parse are compared as text.
+func needsUpdate(current, target string) bool {
+	if target == "" {
+		return false
+	}
+	cur, errCur := version.ParseSemantic(current)
+	to, errTo := version.ParseSemantic(target)
+	if errCur != nil || errTo != nil {
+		return current != target
+	}
+	return cur.LessThan(to)
+}
+
 func (b *builder) nodeGroups() {
 	s := b.s
-	if !b.ok(cluster.SourceNodeGroups, cluster.SourceAMIs) || len(s.NodeGroups) == 0 {
+	if !b.ok(cluster.SourceNodeGroups) || len(s.NodeGroups) == 0 {
 		return
 	}
 	st := Step{Title: "Update the managed node groups"}
@@ -143,6 +159,13 @@ func (b *builder) nodeGroups() {
 			st.Notes = append(st.Notes, fmt.Sprintf("%s: check the %s release for %s yourself.", g.Name, g.AMIType, s.Target))
 		case g.TargetReleaseMissing:
 			st.Notes = append(st.Notes, fmt.Sprintf("%s: no %s release for %s yet (see WARNINGS).", g.Name, g.AMIType, s.Target))
+		case g.TargetRelease == "": // the AMI release could not be read
+			st.Items = append(st.Items, Item{
+				Name: g.Name, From: g.ReleaseVersion, To: "latest AMI for " + s.Target,
+				Command: fmt.Sprintf("aws eks update-nodegroup-version --region %s --cluster-name %s --nodegroup-name %s --kubernetes-version %s",
+					s.Region, s.ClusterName, g.Name, s.Target),
+			})
+			st.Notes = append(st.Notes, g.Name+": AMI release not checked (see CHECKS); without --release-version EKS uses the latest one.")
 		default:
 			st.Items = append(st.Items, Item{
 				Name: g.Name, From: g.ReleaseVersion, To: g.TargetRelease,

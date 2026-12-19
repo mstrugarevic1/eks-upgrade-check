@@ -69,6 +69,11 @@
       "summary": "1 warning"
     },
     {
+      "name": "EKS status",
+      "status": "OK",
+      "summary": "cluster and 1 node group ACTIVE"
+    },
+    {
       "name": "Upgrade Insights",
       "status": "OK",
       "summary": "5 of 5 passing for 1.35"

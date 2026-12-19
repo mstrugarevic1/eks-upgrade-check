@@ -8,6 +8,7 @@ CLUSTER
 
 CHECKS
   ?  Version and support   not checked: no AWS access (see CLUSTER)
+  ?  EKS status            not checked: no AWS access (see CLUSTER)
   ?  Upgrade Insights      not checked: no AWS access (see CLUSTER)
   ✓  Node health           8 nodes, all Ready and schedulable
   !  Pinned workloads      1 warning
@@ -49,4 +50,4 @@ UPGRADE STEPS
 DOWNTIME WHILE NODES ROTATE
   Deployment shop/admin-ui   1 replica
 
-RESULT  NOT READY · 2 blockers · 2 warnings · 7 not checked    exit code 2
+RESULT  NOT READY · 2 blockers · 2 warnings · 8 not checked    exit code 2

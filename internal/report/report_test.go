@@ -90,6 +90,7 @@ func sampleSnapshot() *cluster.Snapshot {
 
 		AWSIdentity: &cluster.AWSIdentity{Account: "123456789012", ARN: "arn:aws:sts::123456789012:assumed-role/admin/miro"},
 		Cluster: &ekstypes.Cluster{
+			Status:             ekstypes.ClusterStatusActive,
 			UpgradePolicy:      &ekstypes.UpgradePolicyResponse{SupportType: ekstypes.SupportTypeExtended},
 			ResourcesVpcConfig: &ekstypes.VpcConfigResponse{SubnetIds: []string{"subnet-0c1", "subnet-0c2"}},
 		},
@@ -112,7 +113,7 @@ func sampleSnapshot() *cluster.Snapshot {
 			Compatible: []string{"v1.12.4-eksbuild.1", "v1.12.3-eksbuild.1"}, Default: "v1.12.4-eksbuild.1",
 		}},
 		NodeGroups: []cluster.NodeGroup{{
-			Name: "ng-default", AMIType: "AL2023_x86_64_STANDARD", ReleaseVersion: "1.34.2-20261101",
+			Name: "ng-default", AMIType: "AL2023_x86_64_STANDARD", ReleaseVersion: "1.34.2-20261101", Status: "ACTIVE",
 			Subnets: []string{"subnet-0a", "subnet-0b", "subnet-0c"}, DesiredSize: 6, TargetRelease: "1.35.0-20261205",
 		}},
 		Subnets: map[string]cluster.Subnet{

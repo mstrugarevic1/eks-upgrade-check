@@ -94,6 +94,7 @@ type Check struct {
 func All() []Check {
 	return []Check{
 		versionCheck,
+		statusCheck,
 		insightsCheck,
 		nodesCheck,
 		pinningCheck,

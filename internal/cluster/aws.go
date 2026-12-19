@@ -407,7 +407,13 @@ func (c *collector) nodeGroups() {
 				Name:           name,
 				AMIType:        string(ng.AmiType),
 				ReleaseVersion: awssdk.ToString(ng.ReleaseVersion),
+				Status:         string(ng.Status),
 				Subnets:        ng.Subnets,
+			}
+			if ng.Health != nil {
+				for _, is := range ng.Health.Issues {
+					g.HealthIssues = append(g.HealthIssues, string(is.Code)+": "+awssdk.ToString(is.Message))
+				}
 			}
 			if ng.ScalingConfig != nil {
 				g.DesiredSize = awssdk.ToInt32(ng.ScalingConfig.DesiredSize)

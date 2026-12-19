@@ -620,3 +620,24 @@ func TestFargateCheck(t *testing.T) {
 		t.Fatal("FargatePods")
 	}
 }
+
+func TestStatusCheck(t *testing.T) {
+	s := snap()
+	s.Cluster = &ekstypes.Cluster{Status: ekstypes.ClusterStatusActive}
+	s.NodeGroups = []cluster.NodeGroup{{Name: "ng1", Status: "ACTIVE"}}
+	r := run(statusCheck, s)
+	wantStatus(t, r, StatusOK)
+	if r.Summary != "cluster and 1 node group ACTIVE" {
+		t.Fatalf("summary %q", r.Summary)
+	}
+
+	s.NodeGroups[0].Status, s.NodeGroups[0].HealthIssues = "DEGRADED", []string{"AccessDenied: denied"}
+	r = run(statusCheck, s)
+	wantStatus(t, r, StatusWarn)
+	if len(r.Findings) != 1 || r.Findings[0].Resource() != "Node group ng1" || !slices.Equal(r.Findings[0].Details, []string{"AccessDenied: denied"}) {
+		t.Fatalf("findings: %+v", r.Findings)
+	}
+
+	s.Cluster.Status = ekstypes.ClusterStatusUpdating
+	wantStatus(t, run(statusCheck, s), StatusBlock)
+}

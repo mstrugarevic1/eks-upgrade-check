@@ -25,6 +25,7 @@ CLUSTER
 
 CHECKS
   !  Version and support   1 warning
+  ✓  EKS status            cluster and 1 node group ACTIVE
   ✓  Upgrade Insights      5 of 5 passing for 1.35
   ✓  Node health           8 nodes, all Ready and schedulable
   !  Pinned workloads      1 warning
@@ -97,7 +98,7 @@ Tested with unit tests and on a local kind cluster. Not yet run against a real E
 go install github.com/mstrugarevic1/eks-upgrade-check@latest
 ```
 
-Or download a binary from [Releases](https://github.com/mstrugarevic1/eks-upgrade-check/releases).
+Or download a macOS binary (Apple silicon or Intel) from [Releases](https://github.com/mstrugarevic1/eks-upgrade-check/releases).
 
 ## Usage
 
@@ -142,6 +143,7 @@ When the cluster is already on the latest EKS version and no `--target-version` 
 | Check | BLOCK when | WARN when |
 |---|---|---|
 | Version and support | – | in extended support (extra cost); standard support ends within 90 days; extended support already ended (EKS upgrades the cluster automatically) |
+| EKS status | cluster not ACTIVE | managed node group not ACTIVE |
 | Upgrade Insights | an insight for the target version has status ERROR | status WARNING or UNKNOWN; EKS returned no insights for the target |
 | Node health | – | node NotReady; node cordoned |
 | Pinned workloads | – | Deployment or StatefulSet pinned to a hostname (`nodeName`, `nodeSelector` or a single required affinity term) |
@@ -155,7 +157,7 @@ When the cluster is already on the latest EKS version and no `--target-version` 
 | ENI quota | – | network interfaces in the region ≥ 80% of the quota |
 | Fargate | – | Fargate profile not ACTIVE |
 
-Version and support, Upgrade Insights, Add-ons, Node AMIs, Subnets, ENI quota and Fargate need AWS access. Without it they are NOT CHECKED and the Kubernetes checks still run. Deprecated APIs, kubelet version skew and managed add-on compatibility come from Upgrade Insights.
+Version and support, EKS status, Upgrade Insights, Add-ons, Node AMIs, Subnets, ENI quota and Fargate need AWS access. Without it they are NOT CHECKED and the Kubernetes checks still run. Deprecated APIs, kubelet version skew and managed add-on compatibility come from Upgrade Insights.
 
 ## Permissions
 

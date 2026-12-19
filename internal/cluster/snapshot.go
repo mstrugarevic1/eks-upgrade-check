@@ -134,6 +134,8 @@ type SelfManagedAddon struct {
 // NodeGroup is an EKS managed node group.
 type NodeGroup struct {
 	Name, AMIType, ReleaseVersion string
+	Status                        string   // ACTIVE, UPDATING, DEGRADED, ...
+	HealthIssues                  []string // "code: message"
 	Subnets                       []string
 	DesiredSize                   int32
 	MaxUnavailable                int32  // 0 when not set
