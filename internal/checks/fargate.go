@@ -25,7 +25,8 @@ func checkFargate(s *cluster.Snapshot) Result {
 				Kind:    "Fargate profile",
 				Name:    awssdk.ToString(p.FargateProfileName),
 				Message: "profile status " + string(p.Status),
-				Fix:     "Resolve the profile status before the upgrade.",
+				Fix:     "Wait if the profile is being created or deleted. If it failed, check it with aws eks describe-fargate-profile and create it again.",
+				Docs:    docsFargate,
 			})
 		}
 	}

@@ -36,7 +36,8 @@ func checkWorkloads(s *cluster.Snapshot) Result {
 				Namespace: d.Namespace,
 				Name:      d.Name,
 				Message:   fmt.Sprintf("0 of %d replicas available", *d.Spec.Replicas),
-				Fix:       "Fix the deployment before the upgrade so new issues are not hidden.",
+				Fix:       "Check it with kubectl describe deployment and the events of its pods. Fix it, or scale it to 0 if it is not used, so problems caused by the upgrade are easy to tell apart.",
+				Docs:      docsDebugPods,
 			})
 		}
 	}
@@ -44,7 +45,8 @@ func checkWorkloads(s *cluster.Snapshot) Result {
 		pod := Finding{Level: Warn, Kind: "Pod", Namespace: p.Namespace, Name: p.Name}
 		if crashLooping(p) {
 			f := pod
-			f.Message, f.Fix = "container in CrashLoopBackOff", "Check the pod logs and fix the crash before the upgrade."
+			f.Message, f.Docs = "container in CrashLoopBackOff", docsDebugPods
+			f.Fix = "Read the logs of the crashed container with kubectl logs --previous and fix the crash before the upgrade. A crashing pod can also keep a PDB at 0 allowed disruptions."
 			findings = append(findings, f)
 		}
 		if p.DeletionTimestamp != nil {
@@ -57,7 +59,7 @@ func checkWorkloads(s *cluster.Snapshot) Result {
 				if len(p.Finalizers) > 0 {
 					f.Message += "; finalizers: " + strings.Join(p.Finalizers, ", ")
 				}
-				f.Fix = "Check the node and the controller that owns the finalizers; stuck pods also stall drains."
+				f.Fix, f.Docs = "Check that the node is running and that the controller that owns the finalizers works; stuck pods also stall drains. Force-delete the pod only when you are sure it no longer runs.", docsFinalizers
 				findings = append(findings, f)
 			}
 			continue
@@ -65,7 +67,7 @@ func checkWorkloads(s *cluster.Snapshot) Result {
 		if p.Status.Phase == corev1.PodPending && now.Sub(p.CreationTimestamp.Time) > pendingGrace {
 			f := pod
 			f.Message = "pod Pending for " + now.Sub(p.CreationTimestamp.Time).Round(time.Minute).String()
-			f.Fix = "Check scheduling events; drained pods may also fail to schedule."
+			f.Fix, f.Docs = "Read the events with kubectl describe pod. Common causes are too little free CPU or memory, node selectors, taints and unbound volumes. Drained pods can fail to schedule for the same reason.", docsDebugPods
 			findings = append(findings, f)
 		}
 	}
@@ -84,7 +86,8 @@ func checkWorkloads(s *cluster.Snapshot) Result {
 			Kind:    "Namespace",
 			Name:    ns.Name,
 			Message: msg,
-			Fix:     "Find what holds it (finalizers on remaining resources, an unavailable API service) and fix the controller.",
+			Fix:     "Look for remaining resources with finalizers, and for an unavailable API service with kubectl get apiservices. Fix the controller that removes the finalizers. Removing them by hand can leave resources behind, such as load balancers.",
+			Docs:    docsFinalizers,
 		})
 	}
 	return withFindings(findings, "no unavailable, crashlooping, pending or stuck workloads")

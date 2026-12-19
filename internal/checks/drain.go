@@ -44,7 +44,8 @@ func checkDrain(s *cluster.Snapshot) Result {
 			Namespace: p.Namespace,
 			Name:      p.Name,
 			Message:   fmt.Sprintf("%s with %d healthy of %d expected pods allows 0 disruptions", rule, p.Status.CurrentHealthy, p.Status.ExpectedPods) + suffix,
-			Fix:       "Relax the PDB or add replicas before the upgrade.",
+			Fix:       pdbFix(p),
+			Docs:      docsPDB,
 		})
 	}
 
@@ -83,7 +84,8 @@ func checkDrain(s *cluster.Snapshot) Result {
 				Namespace: pod.Namespace,
 				Name:      pod.Name,
 				Message:   "pod has no controller; a drain deletes it and nothing recreates it",
-				Fix:       "Run it as a Deployment, StatefulSet or Job, or recreate it after the upgrade.",
+				Fix:       "Run it as a Deployment, StatefulSet or Job. If it is temporary, delete it or recreate it after the upgrade.",
+				Docs:      docsControllers,
 			})
 		}
 	}
@@ -98,7 +100,8 @@ func checkDrain(s *cluster.Snapshot) Result {
 			Namespace: o.pod.Namespace,
 			Name:      o.pod.Name,
 			Message:   fmt.Sprintf("%s %d PodDisruptionBudgets (%s); the eviction API refuses to %s", covered, len(o.pdbs), strings.Join(o.pdbs, ", "), evict) + suffix,
-			Fix:       "Change the PDB selectors so each pod is covered by one PDB.",
+			Fix:       "Change the PDB selectors so each pod is covered by one PDB, or delete the PDB that is not needed.",
+			Docs:      docsPDB,
 		})
 	}
 	if len(s.PDBs) == 0 {
@@ -109,6 +112,34 @@ func checkDrain(s *cluster.Snapshot) Result {
 
 func blocking(p policyv1.PodDisruptionBudget) bool {
 	return p.Status.ExpectedPods > 0 && p.Status.DisruptionsAllowed == 0
+}
+
+// pdbFix explains how to let a blocking PDB allow disruptions.
+func pdbFix(p policyv1.PodDisruptionBudget) string {
+	minAvail, maxUnavail := "", ""
+	if p.Spec.MinAvailable != nil {
+		minAvail = p.Spec.MinAvailable.String()
+	}
+	if p.Spec.MaxUnavailable != nil {
+		maxUnavail = p.Spec.MaxUnavailable.String()
+	}
+	fix := ""
+	switch {
+	case maxUnavail == "0" || maxUnavail == "0%":
+		fix = "Set maxUnavailable to 1 or more. Adding replicas does not help while it is " + maxUnavail + "."
+	case minAvail == "100%":
+		fix = "Lower minAvailable, or use maxUnavailable: 1 instead. Adding replicas does not help while it is 100%."
+	case p.Status.CurrentHealthy < p.Status.ExpectedPods:
+		return "Fix the pods that are not healthy first. If the PDB still allows 0 disruptions, relax it or add replicas."
+	case minAvail != "":
+		fix = "Lower minAvailable, or add replicas so that more pods run than it requires."
+	default:
+		return "Run the scan again; if it still allows 0 disruptions, check the PDB with kubectl describe pdb."
+	}
+	if p.Status.ExpectedPods == 1 {
+		fix += " With 1 replica, the application is unavailable while its pod moves."
+	}
+	return fix
 }
 
 // pdbSelector is a PDB with its parsed selector.

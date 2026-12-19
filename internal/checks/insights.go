@@ -23,12 +23,13 @@ func checkInsights(s *cluster.Snapshot) Result {
 			Name:    s.Target,
 			Message: "EKS returned no upgrade insights for " + s.Target,
 			Fix:     "EKS refreshes insights once a day. Check again later, or start a refresh with aws eks start-insights-refresh --cluster-name " + s.ClusterName + ".",
+			Docs:    docsInsights,
 		}}, "")
 	}
 	passing := 0
 	var findings []Finding
 	for _, in := range s.Insights {
-		f := Finding{Level: Warn, Kind: "Insight", Name: `"` + in.Name + `"`, Message: in.Reason, Fix: in.Recommendation}
+		f := Finding{Level: Warn, Kind: "Insight", Name: `"` + in.Name + `"`, Message: in.Reason, Fix: in.Recommendation, Docs: docsInsights}
 		switch in.Status {
 		case "PASSING":
 			passing++

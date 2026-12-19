@@ -25,6 +25,7 @@ const (
 	factWidth  = 16 // CLUSTER labels
 	checkWidth = 22 // CHECKS names
 	lineWidth  = 80 // wrap for the add-on list
+	fixWidth   = 90 // wrap for the fix text
 )
 
 // Terminal writes the human-readable report.
@@ -247,7 +248,16 @@ func findings(w io.Writer, r *Report, level checks.Level, title, icon string, co
 			fmt.Fprintf(w, "      %s\n", d)
 		}
 		if f.Fix != "" {
-			fmt.Fprintf(w, "    → %s\n", f.Fix)
+			for i, l := range wrap(strings.Fields(f.Fix), " ", fixWidth) {
+				if i == 0 {
+					fmt.Fprintf(w, "    → %s\n", l)
+				} else {
+					fmt.Fprintf(w, "      %s\n", l)
+				}
+			}
+		}
+		if f.Docs != "" {
+			fmt.Fprintf(w, "      Docs: %s\n", f.Docs)
 		}
 	}
 }

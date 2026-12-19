@@ -41,6 +41,7 @@ type Finding struct {
 	Name      string
 	Message   string
 	Fix       string
+	Docs      string // documentation link
 	Details   []string
 }
 

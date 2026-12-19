@@ -33,7 +33,8 @@ func checkWebhooks(s *cluster.Snapshot) Result {
 			Kind:    w.Kind,
 			Name:    w.Config,
 			Message: fmt.Sprintf("fail-closed %s webhook %s, service %s has no ready endpoints", kind, w.Name, w.Service),
-			Fix:     "Fix the webhook backend or set failurePolicy: Ignore before the upgrade.",
+			Fix:     "Until the service has a ready pod, the API server rejects every request this webhook matches, which can include new pods. Fix the pods behind the service. If that is not possible, set failurePolicy: Ignore for the upgrade; requests then pass without this webhook, so set it back afterwards.",
+			Docs:    docsWebhooks,
 		})
 	}
 	var summary string

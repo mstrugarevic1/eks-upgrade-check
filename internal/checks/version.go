@@ -23,7 +23,7 @@ func checkVersion(s *cluster.Snapshot) Result {
 	std, ext := awssdk.ToTime(info.EndOfStandardSupportDate), awssdk.ToTime(info.EndOfExtendedSupportDate)
 	stdS, extS := std.Format(time.DateOnly), ext.Format(time.DateOnly)
 	now := s.ScannedAt
-	f := Finding{Level: Warn, Kind: "EKS", Name: s.Current}
+	f := Finding{Level: Warn, Kind: "EKS", Name: s.Current, Docs: docsVersions}
 	switch {
 	case std.IsZero():
 		return ok(s.Current + ", EKS returned no support dates")
@@ -32,7 +32,7 @@ func checkVersion(s *cluster.Snapshot) Result {
 		f.Fix = "EKS upgrades clusters automatically after extended support ends. Upgrade now."
 	case now.After(std):
 		f.Message = fmt.Sprintf("in extended support since %s (extra cost), ends %s", stdS, extS)
-		f.Fix = "Upgrade to a version in standard support."
+		f.Fix = "Upgrade to a version in standard support. If that version is more than one minor away, repeat the upgrade one minor version at a time."
 	case std.Sub(now) < warnBefore:
 		f.Message = "standard support ends " + stdS
 		f.Fix = "Plan the upgrade before standard support ends."

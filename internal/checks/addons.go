@@ -27,12 +27,13 @@ func checkAddons(s *cluster.Snapshot) Result {
 				Kind:    "Add-on",
 				Name:    a.Name,
 				Message: "add-on status " + a.Status,
-				Fix:     "Resolve add-on health issues before the upgrade.",
+				Fix:     "Run aws eks describe-addon --cluster-name " + s.ClusterName + " --addon-name " + a.Name + " and fix the issues under health before the upgrade.",
+				Docs:    docsUpdateAddon,
 			})
 		}
 	}
 	for _, a := range s.SelfManagedAddons {
-		f := Finding{Level: Warn, Kind: "Self-managed add-on", Name: strings.TrimSpace(a.Name + " " + a.Tag)}
+		f := Finding{Level: Warn, Kind: "Self-managed add-on", Docs: docsAddons, Name: strings.TrimSpace(a.Name + " " + a.Tag)}
 		if _, err := version.ParseGeneric(a.Tag); err != nil {
 			f.Message, f.Fix = "cannot parse version from image tag", "Check compatibility with Kubernetes "+s.Target+" manually."
 			findings = append(findings, f)

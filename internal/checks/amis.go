@@ -28,7 +28,8 @@ func checkAMIs(s *cluster.Snapshot) Result {
 				Kind:    "Node group",
 				Name:    g.Name,
 				Message: fmt.Sprintf("no %s release published for Kubernetes %s", g.AMIType, s.Target),
-				Fix:     "Move the node group to an AMI type that supports the target version.",
+				Fix:     "The AMI type of a node group can't be changed. Create a new node group with a supported AMI type, such as AL2023 or Bottlerocket, move the workloads and delete the old one.",
+				Docs:    docsAL2,
 			})
 		}
 	}

@@ -47,7 +47,8 @@ func checkPinning(s *cluster.Snapshot) Result {
 				Namespace: w.Namespace,
 				Name:      w.Name,
 				Message:   "pinned to node " + strings.Join(hosts, ", ") + "; replacement nodes get new names, so its pods stay Pending",
-				Fix:       "Remove the hostname constraint (nodeName, nodeSelector or required node affinity) before the upgrade.",
+				Fix:       "Remove the hostname constraint (nodeName, nodeSelector or required node affinity) before the upgrade. If the pods need certain nodes, use a label that replacement nodes also get.",
+				Docs:      docsAssignPods,
 			})
 		}
 	}

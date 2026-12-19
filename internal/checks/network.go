@@ -34,7 +34,8 @@ func checkSubnets(s *cluster.Snapshot) Result {
 			Level:   Block,
 			Kind:    "Cluster subnets",
 			Message: fmt.Sprintf("no cluster subnet has %d free IPs for the control plane upgrade", minClusterSubnetIPs),
-			Fix:     "Free IPs or update the cluster subnets (aws eks update-cluster-config).",
+			Fix:     "EKS creates new network interfaces in these subnets during the upgrade, and the update fails without free IPs. Delete unused network interfaces, or switch to other subnets with aws eks update-cluster-config.",
+			Docs:    docsSubnets,
 		})
 	} else {
 		for _, id := range low {
@@ -43,7 +44,8 @@ func checkSubnets(s *cluster.Snapshot) Result {
 				Kind:    "Subnet",
 				Name:    id,
 				Message: fmt.Sprintf("cluster subnet has %d free IPs (EKS needs up to %d)", s.Subnets[id].Free, minClusterSubnetIPs),
-				Fix:     "Free IPs in the cluster subnets before the upgrade.",
+				Fix:     "EKS may place its new network interfaces in any cluster subnet. Delete unused network interfaces in this subnet, or replace it with aws eks update-cluster-config.",
+				Docs:    docsSubnets,
 			})
 		}
 	}
@@ -62,7 +64,8 @@ func checkSubnets(s *cluster.Snapshot) Result {
 				Kind:    "Node group",
 				Name:    g.Name,
 				Message: fmt.Sprintf("rolling update can start up to %d nodes × %d IPs = %d; the subnets of %s have %d free", e.surge, e.ipsPerNode, e.need, g.Name, e.free),
-				Fix:     "Free IPs in the node group subnets before the upgrade.",
+				Fix:     "New nodes start before the old ones are removed, so both need IPs. Free IPs in these subnets. The estimate is the highest number of new nodes; with VPC CNI prefix delegation it is too high.",
+				Docs:    docsNodeUpdate,
 			})
 		}
 	}
@@ -135,7 +138,8 @@ func checkENIQuota(s *cluster.Snapshot) Result {
 			Level:   Warn,
 			Kind:    "ENI quota",
 			Message: fmt.Sprintf("%d of %.0f network interfaces in %s used", s.ENIs, s.ENIQuota, s.Region),
-			Fix:     "Request a quota increase; new nodes need ENIs during the upgrade.",
+			Fix:     "New nodes need network interfaces during the upgrade. Delete unused ones, or request an increase of Network interfaces per Region in Service Quotas before the upgrade.",
+			Docs:    docsQuota,
 		}}, "")
 	}
 	return ok(fmt.Sprintf("%d of %.0f network interfaces used", s.ENIs, s.ENIQuota))

@@ -42,6 +42,11 @@ func wantStatus(t *testing.T, r Result, want Status) {
 	if r.Status != want {
 		t.Fatalf("%s: status = %s, want %s; summary %q, findings: %+v", r.Check, r.Status, want, r.Summary, r.Findings)
 	}
+	for _, f := range r.Findings {
+		if !strings.HasPrefix(f.Docs, "https://") {
+			t.Errorf("%s: finding %s has no documentation link", r.Check, f.Resource())
+		}
+	}
 }
 
 func resources(fs []Finding) []string {
@@ -673,5 +678,31 @@ func TestAL2NodeClass(t *testing.T) {
 	wantStatus(t, r, StatusBlock)
 	if !slices.Equal(resources(r.Findings), []string{"EC2NodeClass al2"}) {
 		t.Fatalf("got %v", resources(r.Findings))
+	}
+}
+
+func TestPDBFix(t *testing.T) {
+	minAvailable := func(v intstr.IntOrString) policyv1.PodDisruptionBudgetSpec {
+		return policyv1.PodDisruptionBudgetSpec{MinAvailable: &v}
+	}
+	maxUnavailable := func(v intstr.IntOrString) policyv1.PodDisruptionBudgetSpec {
+		return policyv1.PodDisruptionBudgetSpec{MaxUnavailable: &v}
+	}
+	for _, tc := range []struct {
+		name              string
+		spec              policyv1.PodDisruptionBudgetSpec
+		healthy, expected int32
+		want              string
+	}{
+		{"maxUnavailable 0", maxUnavailable(intstr.FromInt32(0)), 3, 3, "Set maxUnavailable to 1 or more. Adding replicas does not help while it is 0."},
+		{"maxUnavailable 0%", maxUnavailable(intstr.FromString("0%")), 1, 1, "Set maxUnavailable to 1 or more. Adding replicas does not help while it is 0%. With 1 replica, the application is unavailable while its pod moves."},
+		{"minAvailable 100%", minAvailable(intstr.FromString("100%")), 3, 3, "Lower minAvailable, or use maxUnavailable: 1 instead. Adding replicas does not help while it is 100%."},
+		{"minAvailable 1 of 1", minAvailable(intstr.FromInt32(1)), 1, 1, "Lower minAvailable, or add replicas so that more pods run than it requires. With 1 replica, the application is unavailable while its pod moves."},
+		{"unhealthy pods", minAvailable(intstr.FromInt32(2)), 2, 3, "Fix the pods that are not healthy first. If the PDB still allows 0 disruptions, relax it or add replicas."},
+	} {
+		p := policyv1.PodDisruptionBudget{Spec: tc.spec, Status: policyv1.PodDisruptionBudgetStatus{CurrentHealthy: tc.healthy, ExpectedPods: tc.expected}}
+		if got := pdbFix(p); got != tc.want {
+			t.Errorf("%s: %q", tc.name, got)
+		}
 	}
 }

@@ -22,7 +22,8 @@ func checkStatus(s *cluster.Snapshot) Result {
 			Kind:    "EKS cluster",
 			Name:    s.ClusterName,
 			Message: "cluster status " + string(s.Cluster.Status),
-			Fix:     "Wait until the cluster is ACTIVE, or fix the cause, before the upgrade.",
+			Fix:     "EKS rejects a version update in this status. If an update is running, wait until it finishes. Otherwise check the cluster health issues in the EKS console.",
+			Docs:    docsUpdateCluster,
 		})
 	}
 	for _, g := range s.NodeGroups {
@@ -32,7 +33,8 @@ func checkStatus(s *cluster.Snapshot) Result {
 				Kind:    "Node group",
 				Name:    g.Name,
 				Message: "node group status " + g.Status,
-				Fix:     "Resolve node group health issues before the upgrade.",
+				Fix:     "If an update is running, wait until it finishes. Otherwise fix the health issues listed here, or with aws eks describe-nodegroup, before the upgrade.",
+				Docs:    docsNodeGroups,
 				Details: g.HealthIssues,
 			})
 		}

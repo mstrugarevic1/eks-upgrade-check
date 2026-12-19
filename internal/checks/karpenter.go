@@ -12,8 +12,6 @@ import (
 	"github.com/mstrugarevic1/eks-upgrade-check/internal/cluster"
 )
 
-const karpenterCompatURL = "https://karpenter.sh/docs/upgrading/compatibility/"
-
 // karpenterMinimum is the minimum Karpenter version per Kubernetes minor version.
 // Source: https://karpenter.sh/docs/upgrading/compatibility/ (read 2026-12-18; the page
 // starts at 1.31, older entries are from earlier versions of the page; it lists 1.37 as 1.15.x).
@@ -50,22 +48,22 @@ func checkKarpenter(s *cluster.Snapshot) Result {
 		return notUsed()
 	}
 	var findings []Finding
-	ctrl := Finding{Level: Warn, Kind: "Deployment", Namespace: k.Namespace, Name: k.Name}
+	ctrl := Finding{Level: Warn, Kind: "Deployment", Namespace: k.Namespace, Name: k.Name, Docs: docsKarpenter}
 	v, err := version.ParseGeneric(k.Tag)
 	minStr, known := karpenterMinimum[s.Target]
 	switch {
 	case err != nil:
 		ctrl.Message = fmt.Sprintf("cannot parse Karpenter version from image tag %q", k.Tag)
-		ctrl.Fix = "Check compatibility manually: " + karpenterCompatURL
+		ctrl.Fix = "Find the installed version and compare it with the minimum for Kubernetes " + s.Target + " in the compatibility matrix."
 		findings = append(findings, ctrl)
 	case !known:
 		ctrl.Message = "no Karpenter compatibility data for Kubernetes " + s.Target
-		ctrl.Fix = "Check the minimum Karpenter version before the upgrade: " + karpenterCompatURL
+		ctrl.Fix = "Check the minimum Karpenter version for " + s.Target + " in the compatibility matrix before the upgrade."
 		findings = append(findings, ctrl)
 	case v.LessThan(version.MustParseGeneric(minStr)):
 		ctrl.Level = Block
 		ctrl.Message = fmt.Sprintf("Karpenter %s; Kubernetes %s requires Karpenter %s or newer", VersionTag(k.Tag), s.Target, minStr)
-		ctrl.Fix = "Upgrade Karpenter before the control plane."
+		ctrl.Fix = "Upgrade Karpenter to " + minStr + " or newer before the control plane. Read the upgrade guide for every minor version in between; some change CRDs or IAM permissions."
 		findings = append(findings, ctrl)
 	}
 
@@ -76,7 +74,8 @@ func checkKarpenter(s *cluster.Snapshot) Result {
 				Kind:    "EC2NodeClass",
 				Name:    nc.Name,
 				Message: fmt.Sprintf("uses %s; EKS publishes no AL2 AMI for Kubernetes %s", strings.Join(nc.AMITerms, ", "), s.Target),
-				Fix:     "Move to AL2023 or Bottlerocket, such as al2023@latest, before the upgrade.",
+				Fix:     "Change amiSelectorTerms to AL2023 or Bottlerocket, such as alias al2023@latest, before the upgrade. Custom userData written for AL2 must be changed too.",
+				Docs:    docsAL2,
 			})
 			continue
 		}
@@ -88,7 +87,8 @@ func checkKarpenter(s *cluster.Snapshot) Result {
 			Kind:    "EC2NodeClass",
 			Name:    nc.Name,
 			Message: "AMI is pinned; update it for Kubernetes " + s.Target,
-			Fix:     "Use an alias such as al2023@latest, or select an AMI built for " + s.Target + ".",
+			Fix:     "Karpenter keeps using this AMI after the upgrade. Select an AMI built for " + s.Target + ", or an alias such as al2023@latest. With @latest, nodes are also replaced when a new AMI is released.",
+			Docs:    docsKarpenterAMI,
 		})
 	}
 
@@ -111,7 +111,8 @@ func checkKarpenter(s *cluster.Snapshot) Result {
 				Kind:    "NodePool",
 				Name:    np.Name,
 				Message: fmt.Sprintf("%s in use %s of limit %s (%.0f%%); drift replacement may stall", name, np.Used[name], np.Limits[name], ratio*100),
-				Fix:     "Raise spec.limits before the upgrade so replacement nodes can launch.",
+				Fix:     "Karpenter starts replacement nodes before it removes the old ones, and both count toward the limit. Raise spec.limits." + name + " before the upgrade.",
+				Docs:    docsKarpenterLimit,
 			})
 		}
 	}

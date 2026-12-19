@@ -18,10 +18,10 @@ func checkNodes(s *cluster.Snapshot) Result {
 	var findings []Finding
 	for _, n := range s.Nodes {
 		if !nodeReady(n) {
-			findings = append(findings, Finding{Level: Warn, Kind: "Node", Name: n.Name, Message: "status NotReady", Fix: "Investigate node health before the upgrade."})
+			findings = append(findings, Finding{Level: Warn, Kind: "Node", Name: n.Name, Message: "status NotReady", Fix: "Check the conditions and events with kubectl describe node " + n.Name + ". Fix or replace the node; its pods need capacity elsewhere during the upgrade.", Docs: docsDebugCluster})
 		}
 		if n.Spec.Unschedulable {
-			findings = append(findings, Finding{Level: Warn, Kind: "Node", Name: n.Name, Message: "node is cordoned", Fix: "Uncordon or remove the node so drains have capacity."})
+			findings = append(findings, Finding{Level: Warn, Kind: "Node", Name: n.Name, Message: "node is cordoned", Fix: "New pods are not scheduled here, so drained pods have less room. Run kubectl uncordon " + n.Name + ", or drain and remove the node.", Docs: docsDrain})
 		}
 	}
 	if len(s.Nodes) == 0 {

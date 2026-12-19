@@ -106,6 +106,7 @@ type Finding struct {
 	Resource string       `json:"resource"`
 	Message  string       `json:"message"`
 	Fix      string       `json:"fix"`
+	Docs     string       `json:"docs"`
 	Details  []string     `json:"details"`
 }
 
@@ -130,6 +131,7 @@ func New(s *cluster.Snapshot, results []checks.Result, steps []plan.Step, downti
 				Resource: f.Resource(),
 				Message:  f.Message,
 				Fix:      f.Fix,
+				Docs:     f.Docs,
 				Details:  append([]string{}, f.Details...),
 			})
 		}

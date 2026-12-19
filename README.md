@@ -42,28 +42,40 @@ CHECKS
 BLOCKERS (2)
   ✗ PodDisruptionBudget cache/redis
     maxUnavailable=0 with 1 healthy of 1 expected pods allows 0 disruptions
-    → Relax the PDB or add replicas before the upgrade.
+    → Set maxUnavailable to 1 or more. Adding replicas does not help while it is 0. With 1
+      replica, the application is unavailable while its pod moves.
+      Docs: https://kubernetes.io/docs/tasks/run-application/configure-pdb/
 
   ✗ Pod shop/api-6d8f9c7b5-x2kqp
     covered by 2 PodDisruptionBudgets (api, api-legacy); the eviction API refuses to evict it
-    → Change the PDB selectors so each pod is covered by one PDB.
+    → Change the PDB selectors so each pod is covered by one PDB, or delete the PDB that is not
+      needed.
+      Docs: https://kubernetes.io/docs/tasks/run-application/configure-pdb/
 
 WARNINGS (4)
   ! EKS 1.34
     in extended support since 2026-12-02 (extra cost), ends 2027-12-02
-    → Upgrade to a version in standard support.
+    → Upgrade to a version in standard support. If that version is more than one minor away,
+      repeat the upgrade one minor version at a time.
+      Docs: https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html
 
   ! Deployment batch/report-worker
     pinned to node ip-10-0-2-17; replacement nodes get new names, so its pods stay Pending
-    → Remove the hostname constraint (nodeName, nodeSelector or required node affinity) before the upgrade.
+    → Remove the hostname constraint (nodeName, nodeSelector or required node affinity) before
+      the upgrade. If the pods need certain nodes, use a label that replacement nodes also get.
+      Docs: https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/
 
   ! Self-managed add-on coredns v1.11.3-eksbuild.2
     version is not listed as compatible with Kubernetes 1.35
-    → EKS does not update self-managed add-ons. Update the image (default for 1.35: v1.12.4-eksbuild.1).
+    → EKS does not update self-managed add-ons. Update the image (default for 1.35:
+      v1.12.4-eksbuild.1).
+      Docs: https://docs.aws.amazon.com/eks/latest/userguide/eks-add-ons.html
 
   ! NodePool default
     cpu in use 950 of limit 1000 (95%); drift replacement may stall
-    → Raise spec.limits before the upgrade so replacement nodes can launch.
+    → Karpenter starts replacement nodes before it removes the old ones, and both count toward
+      the limit. Raise spec.limits.cpu before the upgrade.
+      Docs: https://karpenter.sh/docs/concepts/nodepools/#speclimits
 
 UPGRADE STEPS
   1. Fix the 2 blockers.
@@ -131,7 +143,7 @@ Exit codes, the first that applies wins (2 > 3 > 1 > 0):
   - `✗` blockers: problems that will break the upgrade or the node rotation.
   - `?` NOT CHECKED: the data could not be read. The reason follows on one line: AWS errors as the error code and the IAM action, Kubernetes errors as the status reason and the call, such as `Forbidden (list pods)`. When AWS is not available, the reason is `no AWS access (see CLUSTER)`.
   - `–` NOT USED: the feature is not used, such as Karpenter or Fargate.
-- **BLOCKERS** and **WARNINGS**: one entry per resource, with the problem and the fix.
+- **BLOCKERS** and **WARNINGS**: one entry per resource, with the problem, the fix and a documentation link.
 - **UPGRADE STEPS**: what to do, in order: blockers, control plane, managed add-ons, managed node groups, Karpenter, EKS Auto Mode, self-managed nodes, Fargate. Only the steps that apply are listed.
 - **DOWNTIME WHILE NODES ROTATE**: Deployments and StatefulSets with one replica, except those already reported as blocked by a PodDisruptionBudget. When EKS Auto Mode manages all nodes, those are listed too.
 - **RESULT**: `NOT READY` (blockers), `INCOMPLETE` (no blockers, but something was not checked), `READY WITH WARNINGS` or `READY`, with the counts and the exit code.
