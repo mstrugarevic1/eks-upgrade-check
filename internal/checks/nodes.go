@@ -47,6 +47,29 @@ const (
 	ComputeTypeLabel = "eks.amazonaws.com/compute-type"
 )
 
+// AutoModeNodes counts the nodes managed by EKS Auto Mode.
+func AutoModeNodes(s *cluster.Snapshot) int {
+	n := 0
+	for _, node := range s.Nodes {
+		if node.Labels[ComputeTypeLabel] == "auto" {
+			n++
+		}
+	}
+	return n
+}
+
+// OnlyAutoMode reports whether EKS Auto Mode manages every node except Fargate
+// nodes. PodDisruptionBudgets delay its node replacement but don't prevent it:
+// https://docs.aws.amazon.com/eks/latest/userguide/auto-upgrade.html
+func OnlyAutoMode(s *cluster.Snapshot) bool {
+	for _, node := range s.Nodes {
+		if t := node.Labels[ComputeTypeLabel]; t != "auto" && t != "fargate" {
+			return false
+		}
+	}
+	return AutoModeNodes(s) > 0
+}
+
 // SelfManaged reports whether a node is not in a managed node group, Karpenter or Fargate.
 func SelfManaged(n corev1.Node) bool {
 	for _, l := range []string{NodegroupLabel, NodepoolLabel, ComputeTypeLabel} {

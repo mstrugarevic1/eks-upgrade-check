@@ -70,6 +70,16 @@ func checkKarpenter(s *cluster.Snapshot) Result {
 	}
 
 	for _, nc := range k.NodeClasses {
+		if NoAL2AMI(nc, s.Target) {
+			findings = append(findings, Finding{
+				Level:   Block,
+				Kind:    "EC2NodeClass",
+				Name:    nc.Name,
+				Message: fmt.Sprintf("uses %s; EKS publishes no AL2 AMI for Kubernetes %s", strings.Join(nc.AMITerms, ", "), s.Target),
+				Fix:     "Move to AL2023 or Bottlerocket, such as al2023@latest, before the upgrade.",
+			})
+			continue
+		}
 		if !PinnedAMI(nc) {
 			continue
 		}
@@ -119,6 +129,14 @@ func PinnedAMI(nc cluster.EC2NodeClass) bool {
 		}
 	}
 	return false
+}
+
+// NoAL2AMI reports whether an EC2NodeClass uses an AL2 alias and the target has no
+// AL2 AMI. 1.32 is the last version with one:
+// https://docs.aws.amazon.com/eks/latest/userguide/eks-ami-deprecation-faqs.html
+func NoAL2AMI(nc cluster.EC2NodeClass, target string) bool {
+	return version.MustParseMajorMinor(target).GreaterThan(version.MajorMinor(1, 32)) &&
+		slices.ContainsFunc(nc.AMITerms, func(t string) bool { return strings.HasPrefix(t, "al2@") })
 }
 
 // VersionTag shows an image tag as a version: "1.9.0" becomes "v1.9.0".

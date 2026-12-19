@@ -42,7 +42,7 @@ func Collect(ctx context.Context, opt Options) (*Snapshot, error) {
 	}
 	s := &Snapshot{Context: kube.Context, ScannedAt: time.Now().UTC(), Errors: map[Source]error{}}
 	start := time.Now()
-	s.Current, err = kube.serverVersion()
+	s.Current, err = kube.serverVersion(ctx)
 	slog.Debug("api call", "source", "kubernetes", "call", "get /version", "duration", time.Since(start).Round(time.Millisecond))
 	if err != nil {
 		return nil, fmt.Errorf("cannot reach the cluster (context %s): %w", kube.Context, err)

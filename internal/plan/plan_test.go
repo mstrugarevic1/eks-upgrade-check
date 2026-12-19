@@ -211,3 +211,31 @@ func TestNodeGroupStepWithoutAMIRelease(t *testing.T) {
 		t.Fatalf("step: %+v", st)
 	}
 }
+
+func TestAutoMode(t *testing.T) {
+	web := map[string]string{"app": "web"}
+	s := snap()
+	s.Nodes = []corev1.Node{{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{checks.ComputeTypeLabel: "auto"}}}}
+	s.Deployments = []appsv1.Deployment{deployment("app", "web", ptr(int32(1)), web, nil)}
+	s.PDBs = []policyv1.PodDisruptionBudget{{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "app"},
+		Spec:       policyv1.PodDisruptionBudgetSpec{Selector: &metav1.LabelSelector{MatchLabels: web}},
+		Status:     policyv1.PodDisruptionBudgetStatus{ExpectedPods: 1},
+	}}
+	steps, down := Build(s, nil)
+	if !slices.Equal(titles(steps), []string{"Upgrade the control plane to 1.35", "EKS Auto Mode replaces its 1 node after step 1"}) {
+		t.Fatalf("titles: %q", titles(steps))
+	}
+	if len(down) != 1 { // the PDB does not prevent the replacement
+		t.Fatalf("downtime: %+v", down)
+	}
+}
+
+func TestKarpenterStepAL2(t *testing.T) {
+	s := snap()
+	s.Karpenter = &cluster.Karpenter{NodeClasses: []cluster.EC2NodeClass{{Name: "old", AMITerms: []string{"al2@latest"}}}}
+	steps, _ := Build(s, nil)
+	if want := "Update amiSelectorTerms in EC2NodeClass old for 1.35; drift then replaces its nodes."; len(steps) != 2 || !slices.Equal(steps[1].Notes, []string{want}) {
+		t.Fatalf("steps: %+v", steps)
+	}
+}

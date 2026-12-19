@@ -43,6 +43,7 @@ func Build(s *cluster.Snapshot, results []checks.Result) ([]Step, []Downtime) {
 	b.addons()
 	b.nodeGroups()
 	b.karpenter()
+	b.autoMode()
 	b.selfManagedNodes()
 	b.fargate()
 	return b.steps, downtime(s)
@@ -191,7 +192,7 @@ func (b *builder) karpenter() {
 	var latest []string
 	var st Step
 	for _, nc := range k.NodeClasses {
-		if checks.PinnedAMI(nc) {
+		if checks.PinnedAMI(nc) || checks.NoAL2AMI(nc, s.Target) {
 			st.Notes = append(st.Notes, fmt.Sprintf("Update amiSelectorTerms in EC2NodeClass %s for %s; drift then replaces its nodes.", nc.Name, s.Target))
 			continue
 		}
@@ -207,6 +208,12 @@ func (b *builder) karpenter() {
 		}
 	}
 	b.add(st)
+}
+
+func (b *builder) autoMode() {
+	if n := checks.AutoModeNodes(b.s); n > 0 {
+		b.add(Step{Title: fmt.Sprintf("EKS Auto Mode replaces its %s %s", checks.Plural(n, "node"), b.afterControlPlane())})
+	}
 }
 
 func (b *builder) selfManagedNodes() {
@@ -246,14 +253,16 @@ func pinned(s *cluster.Snapshot, key, value string) []string {
 }
 
 // downtime lists Deployments and StatefulSets with one replica, except the ones
-// already covered by a blocking PDB.
+// already covered by a blocking PDB. EKS Auto Mode replaces nodes despite PDBs, so
+// nothing is left out there.
 func downtime(s *cluster.Snapshot) []Downtime {
 	var out []Downtime
+	onlyAuto := checks.OnlyAutoMode(s)
 	for _, w := range checks.Workloads(s) {
 		if w.Replicas != nil && *w.Replicas != 1 { // nil defaults to 1
 			continue
 		}
-		if checks.BlockedByPDB(s, w.Namespace, w.Template.Labels) {
+		if !onlyAuto && checks.BlockedByPDB(s, w.Namespace, w.Template.Labels) {
 			continue
 		}
 		out = append(out, Downtime{Resource: w.Kind + " " + w.Namespace + "/" + w.Name, Reason: "1 replica"})

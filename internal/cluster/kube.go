@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/version"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
@@ -68,8 +70,8 @@ func NewKube(contextName string) (*Kube, error) {
 }
 
 // serverVersion returns the API server version as "major.minor".
-func (k *Kube) serverVersion() (string, error) {
-	sv, err := k.Clientset.Discovery().ServerVersion()
+func (k *Kube) serverVersion(ctx context.Context) (string, error) {
+	sv, err := discovery.ToServerVersionInterfaceWithContext(k.Clientset.Discovery()).ServerVersionWithContext(ctx)
 	if err != nil {
 		return "", err
 	}

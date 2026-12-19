@@ -132,8 +132,8 @@ Exit codes, the first that applies wins (2 > 3 > 1 > 0):
   - `?` NOT CHECKED: the data could not be read. The reason follows on one line: AWS errors as the error code and the IAM action, Kubernetes errors as the status reason and the call, such as `Forbidden (list pods)`. When AWS is not available, the reason is `no AWS access (see CLUSTER)`.
   - `–` NOT USED: the feature is not used, such as Karpenter or Fargate.
 - **BLOCKERS** and **WARNINGS**: one entry per resource, with the problem and the fix.
-- **UPGRADE STEPS**: what to do, in order: blockers, control plane, managed add-ons, managed node groups, Karpenter, self-managed nodes, Fargate. Only the steps that apply are listed.
-- **DOWNTIME WHILE NODES ROTATE**: Deployments and StatefulSets with one replica, except those already reported as blocked by a PodDisruptionBudget.
+- **UPGRADE STEPS**: what to do, in order: blockers, control plane, managed add-ons, managed node groups, Karpenter, EKS Auto Mode, self-managed nodes, Fargate. Only the steps that apply are listed.
+- **DOWNTIME WHILE NODES ROTATE**: Deployments and StatefulSets with one replica, except those already reported as blocked by a PodDisruptionBudget. When EKS Auto Mode manages all nodes, those are listed too.
 - **RESULT**: `NOT READY` (blockers), `INCOMPLETE` (no blockers, but something was not checked), `READY WITH WARNINGS` or `READY`, with the counts and the exit code.
 
 When the cluster is already on the latest EKS version and no `--target-version` is given, the report shows CLUSTER and `Already on the latest EKS version`, and exits with 0.
@@ -147,12 +147,12 @@ When the cluster is already on the latest EKS version and no `--target-version` 
 | Upgrade Insights | an insight for the target version has status ERROR | status WARNING or UNKNOWN; EKS returned no insights for the target |
 | Node health | – | node NotReady; node cordoned |
 | Pinned workloads | – | Deployment or StatefulSet pinned to a hostname (`nodeName`, `nodeSelector` or a single required affinity term) |
-| Drain blockers | PDB with expected pods and 0 disruptions allowed; pod covered by more than one PDB | pod with no owner |
+| Drain blockers | PDB with expected pods and 0 disruptions allowed; pod covered by more than one PDB (one entry per set of PDBs) | pod with no owner; the PDB problems, when EKS Auto Mode manages all nodes |
 | Workload health | – | Deployment with 0 replicas available; pod in CrashLoopBackOff; pod Pending > 5m; pod or namespace Terminating > 30m |
 | Webhooks | – | fail-closed webhook whose service has 0 ready endpoints |
 | Add-ons | – | managed add-on not ACTIVE; self-managed coredns, kube-proxy or aws-node version not compatible with the target, or image tag not parseable |
 | Node AMIs | – | no AMI release published for the node group's AMI type and the target |
-| Karpenter | Karpenter older than the minimum for the target | no compatibility data for the target; version not parseable; EC2NodeClass with a pinned AMI; NodePool at ≥ 90% of a limit |
+| Karpenter | Karpenter older than the minimum for the target; EC2NodeClass with an AL2 alias and target 1.33 or newer | no compatibility data for the target; version not parseable; EC2NodeClass with a pinned AMI; NodePool at ≥ 90% of a limit |
 | Subnets | every cluster subnet has < 5 free IPs | one cluster subnet has < 5 free IPs; node group subnets have fewer free IPs than a rolling update needs |
 | ENI quota | – | network interfaces in the region ≥ 80% of the quota |
 | Fargate | – | Fargate profile not ACTIVE |
@@ -180,6 +180,7 @@ aws eks create-access-entry --cluster-name <cluster> --principal-arn <role-arn> 
 - EKS refreshes Upgrade Insights once a day. The tool does not start a refresh; `aws eks start-insights-refresh --cluster-name <name>` does.
 - The subnet estimate per managed node group is `max(2 × AZs, maxUnavailable)` new nodes, each needing the node's pod capacity plus one IP, following the [managed node update behavior](https://docs.aws.amazon.com/eks/latest/userguide/managed-node-update-behavior.html). It assumes the VPC CNI without prefix delegation and overestimates with prefix delegation.
 - The Karpenter compatibility matrix is maintained by hand in `internal/checks/karpenter.go` and covers Kubernetes versions up to 1.37.
+- EKS Auto Mode: nodes are recognized by the label `eks.amazonaws.com/compute-type=auto`. Auto Mode NodePool limits are not checked.
 - Not supported inside a pod. Run it where a kubeconfig context exists.
 
 ## Development

@@ -355,7 +355,7 @@ func TestDrainBlockers(t *testing.T) {
 		t.Fatalf("blocking PDB: %+v", r.Findings)
 	}
 
-	// Two PDBs on the same pod: BLOCK per pod.
+	// Two PDBs on the same pods: one BLOCK per set of PDBs.
 	s = snap()
 	s.PDBs = []policyv1.PodDisruptionBudget{pdb("app", "a", 1, app), pdb("app", "b", 1, app)}
 	s.Pods = []corev1.Pod{pod("web-x", app, owned)}
@@ -364,6 +364,24 @@ func TestDrainBlockers(t *testing.T) {
 	if len(r.Findings) != 1 || !strings.Contains(r.Findings[0].Message, "covered by 2 PodDisruptionBudgets (a, b)") {
 		t.Fatalf("multiple PDBs: %+v", r.Findings)
 	}
+
+	s.Pods = append(s.Pods, pod("web-y", app, owned), pod("web-z", app, owned))
+	r = run(drainCheck, s)
+	if len(r.Findings) != 1 || r.Findings[0].Resource() != "Pod app/web-x" ||
+		r.Findings[0].Message != "this and 2 other pods are covered by 2 PodDisruptionBudgets (a, b); the eviction API refuses to evict them" {
+		t.Fatalf("grouped pods: %+v", r.Findings)
+	}
+
+	// EKS Auto Mode on every node: WARN. With any other node: BLOCK.
+	s.PDBs = append(s.PDBs, pdb("cache", "redis", 0, map[string]string{"app": "redis"}))
+	s.Nodes = []corev1.Node{node("auto", true, map[string]string{ComputeTypeLabel: "auto"}), node("fg", true, map[string]string{ComputeTypeLabel: "fargate"})}
+	r = run(drainCheck, s)
+	wantStatus(t, r, StatusWarn)
+	if len(r.Findings) != 2 {
+		t.Fatalf("auto mode: %+v", r.Findings)
+	}
+	s.Nodes = append(s.Nodes, node("managed", true, map[string]string{NodegroupLabel: "ng"}))
+	wantStatus(t, run(drainCheck, s), StatusBlock)
 
 	// Bare pod: WARN. DaemonSet and mirror pods are ignored.
 	ds := pod("node-agent", nil, []metav1.OwnerReference{{Kind: "DaemonSet", Name: "agent"}})
@@ -640,4 +658,20 @@ func TestStatusCheck(t *testing.T) {
 
 	s.Cluster.Status = ekstypes.ClusterStatusUpdating
 	wantStatus(t, run(statusCheck, s), StatusBlock)
+}
+
+func TestAL2NodeClass(t *testing.T) {
+	s := snap()
+	s.Karpenter = &cluster.Karpenter{Tag: "1.9.0", NodeClasses: []cluster.EC2NodeClass{
+		{Name: "al2", AMITerms: []string{"al2@latest"}},
+		{Name: "al2023", AMITerms: []string{"al2023@latest"}},
+	}}
+	s.Target = "1.32"
+	wantStatus(t, run(karpenterCheck, s), StatusOK)
+	s.Target = "1.33"
+	r := run(karpenterCheck, s)
+	wantStatus(t, r, StatusBlock)
+	if !slices.Equal(resources(r.Findings), []string{"EC2NodeClass al2"}) {
+		t.Fatalf("got %v", resources(r.Findings))
+	}
 }

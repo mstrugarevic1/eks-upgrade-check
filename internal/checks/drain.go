@@ -19,9 +19,14 @@ var drainCheck = Check{
 }
 
 // checkDrain finds what blocks node drains: PDBs that allow no disruptions, pods
-// covered by several PDBs, and pods without a controller.
+// covered by several PDBs (one finding per set of PDBs), and pods without a
+// controller. PDB problems are warnings when EKS Auto Mode manages the nodes.
 func checkDrain(s *cluster.Snapshot) Result {
 	var findings []Finding
+	level, suffix := Block, ""
+	if OnlyAutoMode(s) {
+		level, suffix = Warn, "; this delays EKS Auto Mode node replacement"
+	}
 	for _, p := range s.PDBs {
 		if !blocking(p) {
 			continue
@@ -34,15 +39,22 @@ func checkDrain(s *cluster.Snapshot) Result {
 			rule = "maxUnavailable=" + p.Spec.MaxUnavailable.String()
 		}
 		findings = append(findings, Finding{
-			Level:     Block,
+			Level:     level,
 			Kind:      "PodDisruptionBudget",
 			Namespace: p.Namespace,
 			Name:      p.Name,
-			Message:   fmt.Sprintf("%s with %d healthy of %d expected pods allows 0 disruptions", rule, p.Status.CurrentHealthy, p.Status.ExpectedPods),
+			Message:   fmt.Sprintf("%s with %d healthy of %d expected pods allows 0 disruptions", rule, p.Status.CurrentHealthy, p.Status.ExpectedPods) + suffix,
 			Fix:       "Relax the PDB or add replicas before the upgrade.",
 		})
 	}
 
+	type overlap struct {
+		pod   corev1.Pod // first pod
+		count int
+		pdbs  []string
+	}
+	var overlaps []*overlap
+	byPDBs := map[string]*overlap{} // "namespace/pdb,pdb"
 	sels := pdbSelectors(s.PDBs)
 	for _, pod := range s.Pods {
 		if !drainable(pod) {
@@ -55,14 +67,14 @@ func checkDrain(s *cluster.Snapshot) Result {
 			}
 		}
 		if len(names) > 1 {
-			findings = append(findings, Finding{
-				Level:     Block,
-				Kind:      "Pod",
-				Namespace: pod.Namespace,
-				Name:      pod.Name,
-				Message:   fmt.Sprintf("covered by %d PodDisruptionBudgets (%s); the eviction API refuses to evict it", len(names), strings.Join(names, ", ")),
-				Fix:       "Change the PDB selectors so each pod is covered by one PDB.",
-			})
+			key := pod.Namespace + "/" + strings.Join(names, ",")
+			o := byPDBs[key]
+			if o == nil {
+				o = &overlap{pod: pod, pdbs: names}
+				byPDBs[key] = o
+				overlaps = append(overlaps, o)
+			}
+			o.count++
 		}
 		if len(pod.OwnerReferences) == 0 {
 			findings = append(findings, Finding{
@@ -74,6 +86,20 @@ func checkDrain(s *cluster.Snapshot) Result {
 				Fix:       "Run it as a Deployment, StatefulSet or Job, or recreate it after the upgrade.",
 			})
 		}
+	}
+	for _, o := range overlaps {
+		covered, evict := "covered by", "evict it"
+		if o.count > 1 {
+			covered, evict = "this and "+Plural(o.count-1, "other pod")+" are covered by", "evict them"
+		}
+		findings = append(findings, Finding{
+			Level:     level,
+			Kind:      "Pod",
+			Namespace: o.pod.Namespace,
+			Name:      o.pod.Name,
+			Message:   fmt.Sprintf("%s %d PodDisruptionBudgets (%s); the eviction API refuses to %s", covered, len(o.pdbs), strings.Join(o.pdbs, ", "), evict) + suffix,
+			Fix:       "Change the PDB selectors so each pod is covered by one PDB.",
+		})
 	}
 	if len(s.PDBs) == 0 {
 		return withFindings(findings, "no PodDisruptionBudgets")
@@ -109,7 +135,7 @@ func pdbSelectors(pdbs []policyv1.PodDisruptionBudget) []pdbSelector {
 }
 
 // BlockedByPDB reports whether pods with these labels are covered by a PDB that
-// allows no disruptions, which is already reported as a blocker.
+// allows no disruptions, which is already reported by the drain check.
 func BlockedByPDB(s *cluster.Snapshot, namespace string, l map[string]string) bool {
 	for _, sel := range pdbSelectors(s.PDBs) {
 		if sel.blocking && sel.matches(namespace, l) {
