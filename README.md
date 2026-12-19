@@ -1,115 +1,21 @@
 # eks-upgrade-check
 
-Run it once before an EKS minor version upgrade. It shows what will break the upgrade, what to look at, and the upgrade steps in order with the exact `aws eks` commands. It only reads from the cluster and AWS and never changes anything.
+A read-only CLI that checks whether an EKS cluster is ready for a Kubernetes minor version upgrade.
 
-This is a personal project. I defined what it checks, the upgrade logic and the report. The Go code was written with an AI coding assistant.
+An upgrade can stall on things the EKS console does not show in one place: a PodDisruptionBudget that blocks a node drain, a pod pinned to a node that will be replaced, a subnet without enough free IPs, an add-on or Karpenter version that does not support the target. Run one scan before the upgrade and the report shows:
 
-## Sample output
+- **Blockers**: what will break the upgrade or the node rotation, with the fix
+- **Warnings**: what to look at first
+- **Upgrade steps**: what to do, in order, with the exact `aws eks` commands
+- **Downtime**: single-replica workloads that go down while nodes rotate
+
+It prints the commands but never runs them, and changes nothing in the cluster or AWS.
 
 ![Sample report](docs/screenshot.png)
 
-Sample data from the golden test, not a scan of a real cluster.
+Sample data, not a scan of a real cluster.
 
-<details>
-<summary>Sample output as text</summary>
-
-```
-eks-upgrade-check · prod · eu-west-1 · context prod · 2026-12-15 14:32 UTC
-
-CLUSTER
-  AWS identity    arn:aws:sts::123456789012:assumed-role/admin/miro
-  Version         1.34 → 1.35 (latest on EKS: 1.36)
-  Support         extended since 2026-12-02, ends 2027-12-02 (extra cost)
-  Upgrade policy  EXTENDED
-  Node groups     ng-default  6 nodes  AL2023_x86_64_STANDARD 1.34.2-20261101  3 AZs
-  Karpenter       v1.9.0 · NodePool default · EC2NodeClass default (al2023@latest)
-  Other nodes     2 self-managed · 0 on Fargate
-  Add-ons         vpc-cni v1.19.2-eksbuild.1 · kube-proxy v1.34.1-eksbuild.2
-                  coredns v1.11.3-eksbuild.2 (self-managed)
-  Insights        last refreshed 2026-12-15 03:10 UTC
-
-CHECKS
-  !  Version and support   1 warning
-  ✓  EKS status            cluster and 1 node group ACTIVE
-  ✓  Upgrade Insights      5 of 5 passing for 1.35
-  ✓  Node health           8 nodes, all Ready and schedulable
-  !  Pinned workloads      1 warning
-  ✗  Drain blockers        2 blockers
-  ✓  Workload health       no unavailable, crashlooping, pending or stuck workloads
-  ✓  Webhooks              3 fail-closed, all with ready endpoints
-  !  Add-ons               1 warning
-  ✓  Node AMIs             AMI published for 1.35 for every node group
-  !  Karpenter             1 warning
-  ✓  Subnets               ng-default needs ~180 free IPs, has 212
-  ?  ENI quota             not checked: AccessDeniedException (servicequotas:GetServiceQuota)
-  –  Fargate               not used
-
-BLOCKERS (2)
-  ✗ PodDisruptionBudget cache/redis
-    maxUnavailable=0 with 1 healthy of 1 expected pods allows 0 disruptions
-    → Set maxUnavailable to 1 or more. Adding replicas does not help while it is 0. With 1
-      replica, the application is unavailable while its pod moves.
-      Docs: https://kubernetes.io/docs/tasks/run-application/configure-pdb/
-
-  ✗ Pod shop/api-6d8f9c7b5-x2kqp
-    covered by 2 PodDisruptionBudgets (api, api-legacy); the eviction API refuses to evict it
-    → Change the PDB selectors so each pod is covered by one PDB, or delete the PDB that is not
-      needed.
-      Docs: https://kubernetes.io/docs/tasks/run-application/configure-pdb/
-
-WARNINGS (4)
-  ! EKS 1.34
-    in extended support since 2026-12-02 (extra cost), ends 2027-12-02
-    → Upgrade to a version in standard support. If that version is more than one minor away,
-      repeat the upgrade one minor version at a time.
-      Docs: https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html
-
-  ! Deployment batch/report-worker
-    pinned to node ip-10-0-2-17; replacement nodes get new names, so its pods stay Pending
-    → Remove the hostname constraint (nodeName, nodeSelector or required node affinity) before
-      the upgrade. If the pods need certain nodes, use a label that replacement nodes also get.
-      Docs: https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/
-
-  ! Self-managed add-on coredns v1.11.3-eksbuild.2
-    version is not listed as compatible with Kubernetes 1.35
-    → EKS does not update self-managed add-ons. Update the image (default for 1.35:
-      v1.12.4-eksbuild.1).
-      Docs: https://docs.aws.amazon.com/eks/latest/userguide/eks-add-ons.html
-
-  ! NodePool default
-    cpu in use 950 of limit 1000 (95%); drift replacement may stall
-    → Karpenter starts replacement nodes before it removes the old ones, and both count toward
-      the limit. Raise spec.limits.cpu before the upgrade.
-      Docs: https://karpenter.sh/docs/concepts/nodepools/#speclimits
-
-UPGRADE STEPS
-  1. Fix the 2 blockers.
-  2. Upgrade the control plane to 1.35:
-       aws eks update-cluster-version --region eu-west-1 --name prod --kubernetes-version 1.35
-  3. Update the managed add-ons:
-       vpc-cni     v1.19.2-eksbuild.1 → v1.20.1-eksbuild.1
-         aws eks update-addon --region eu-west-1 --cluster-name prod --addon-name vpc-cni --addon-version v1.20.1-eksbuild.1
-       kube-proxy  v1.34.1-eksbuild.2 → v1.35.0-eksbuild.1
-         aws eks update-addon --region eu-west-1 --cluster-name prod --addon-name kube-proxy --addon-version v1.35.0-eksbuild.1
-     Self-managed coredns: set the image tag to v1.12.4-eksbuild.1 yourself.
-  4. Update the managed node groups:
-       ng-default  1.34.2-20261101 → 1.35.0-20261205
-         aws eks update-nodegroup-version --region eu-west-1 --cluster-name prod --nodegroup-name ng-default --kubernetes-version 1.35 --release-version 1.35.0-20261205
-     Pinned to ng-default (fine for this in-place update; change them before moving to a new node group): batch/report-worker, shop/api
-  5. Karpenter nodes are replaced by drift after step 2 (EC2NodeClass default uses al2023@latest).
-  6. Replace the 2 self-managed nodes yourself (new AMI in their launch template).
-
-DOWNTIME WHILE NODES ROTATE
-  Deployment shop/admin-ui   1 replica
-
-RESULT  NOT READY · 2 blockers · 4 warnings · 1 not checked    exit code 2
-```
-
-</details>
-
-## Status
-
-Tested with unit tests and on a local kind cluster. Not yet run against a real EKS cluster. Use at your own risk.
+**Status:** personal project, tested with unit tests and on a local kind cluster, not yet run against a real EKS cluster. I defined what it checks, the upgrade logic and the report. The Go code was written with an AI coding assistant.
 
 ## Install
 
@@ -143,17 +49,17 @@ Exit codes, the first that applies wins (2 > 3 > 1 > 0):
 
 ## Reading the report
 
-- **CLUSTER**: facts about the cluster. The first line is `AWS identity` with the ARN of the AWS credentials, or `AWS not available` with the reason no AWS call was made. A fact whose API call failed is left out.
-- **CHECKS**: every check, in the same order, with one status:
-  - `✓` OK, with what was seen.
-  - `!` warnings: problems to look at before the upgrade.
-  - `✗` blockers: problems that will break the upgrade or the node rotation.
-  - `?` NOT CHECKED: the data could not be read. The reason follows on one line: AWS errors as the error code and the IAM action, Kubernetes errors as the status reason and the call, such as `Forbidden (list pods)`. When AWS is not available, the reason is `no AWS access (see CLUSTER)`.
-  - `–` NOT USED: the feature is not used, such as Karpenter or Fargate.
-- **BLOCKERS** and **WARNINGS**: one entry per resource, with the problem, the fix and a documentation link.
-- **UPGRADE STEPS**: what to do, in order: blockers, control plane, managed add-ons, managed node groups, Karpenter, EKS Auto Mode, self-managed nodes, Fargate. Only the steps that apply are listed.
-- **DOWNTIME WHILE NODES ROTATE**: Deployments and StatefulSets with one replica, except those already reported as blocked by a PodDisruptionBudget. When EKS Auto Mode manages all nodes, those are listed too.
-- **RESULT**: `NOT READY` (blockers), `INCOMPLETE` (no blockers, but something was not checked), `READY WITH WARNINGS` or `READY`, with the counts and the exit code.
+Each check has one status:
+
+- `✓` OK
+- `!` warnings: look at them before the upgrade
+- `✗` blockers: they will break the upgrade or the node rotation
+- `?` not checked: the data could not be read; the reason is on the same line, such as `Forbidden (list pods)`
+- `–` not used: the feature is not used, such as Karpenter or Fargate
+
+The result is `NOT READY` (blockers), `INCOMPLETE` (no blockers, but something was not checked), `READY WITH WARNINGS` or `READY`.
+
+The downtime list leaves out workloads already reported as blocked by a PodDisruptionBudget, except when EKS Auto Mode manages all nodes.
 
 When the cluster is already on the latest EKS version and no `--target-version` is given, the report shows CLUSTER and `Already on the latest EKS version`, and exits with 0.
 
