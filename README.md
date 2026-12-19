@@ -6,7 +6,12 @@ This is a personal project. I defined what it checks, the upgrade logic and the 
 
 ## Sample output
 
+![Sample report](docs/screenshot.png)
+
 Sample data from the golden test, not a scan of a real cluster.
+
+<details>
+<summary>Sample output as text</summary>
 
 ```
 eks-upgrade-check · prod · eu-west-1 · context prod · 2026-12-15 14:32 UTC
@@ -99,6 +104,8 @@ DOWNTIME WHILE NODES ROTATE
 
 RESULT  NOT READY · 2 blockers · 4 warnings · 1 not checked    exit code 2
 ```
+
+</details>
 
 ## Status
 
