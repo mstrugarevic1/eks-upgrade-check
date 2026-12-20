@@ -1,5 +1,9 @@
 # eks-upgrade-check
 
+[![test](https://github.com/mstrugarevic1/eks-upgrade-check/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mstrugarevic1/eks-upgrade-check/actions/workflows/ci.yml)
+![powered by Go](docs/powered-by-go.svg)
+![AI assisted](docs/ai-assisted.svg)
+
 A read-only CLI that checks whether an EKS cluster is ready for a Kubernetes minor version upgrade.
 
 It looks for things that stall an upgrade, such as a PodDisruptionBudget that blocks a node drain, a subnet without enough free IPs, or a Karpenter version that does not support the target. The report lists the problems with fixes, the upgrade steps with the `aws eks` commands, and the single-replica workloads that go down while nodes rotate.
