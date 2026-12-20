@@ -27,28 +27,6 @@ func checkDrain(s *cluster.Snapshot) Result {
 	if OnlyAutoMode(s) {
 		level, suffix = Warn, "; this delays EKS Auto Mode node replacement"
 	}
-	for _, p := range s.PDBs {
-		if !blocking(p) {
-			continue
-		}
-		rule := "PDB"
-		switch {
-		case p.Spec.MinAvailable != nil:
-			rule = "minAvailable=" + p.Spec.MinAvailable.String()
-		case p.Spec.MaxUnavailable != nil:
-			rule = "maxUnavailable=" + p.Spec.MaxUnavailable.String()
-		}
-		findings = append(findings, Finding{
-			Level:     level,
-			Kind:      "PodDisruptionBudget",
-			Namespace: p.Namespace,
-			Name:      p.Name,
-			Message:   fmt.Sprintf("%s with %d healthy of %d expected pods allows 0 disruptions", rule, p.Status.CurrentHealthy, p.Status.ExpectedPods) + suffix,
-			Fix:       pdbFix(p),
-			Docs:      docsPDB,
-		})
-	}
-
 	type overlap struct {
 		pod   corev1.Pod // first pod
 		count int
@@ -89,6 +67,38 @@ func checkDrain(s *cluster.Snapshot) Result {
 			})
 		}
 	}
+	overlapping := map[string]bool{} // "namespace/pdb"
+	for _, o := range overlaps {
+		for _, name := range o.pdbs {
+			overlapping[o.pod.Namespace+"/"+name] = true
+		}
+	}
+	for _, p := range s.PDBs {
+		if !blocking(p) {
+			continue
+		}
+		// Kubernetes updates the status of only one of several PDBs on the same pods, so
+		// the healthy count of the others can be out of date. The overlap is reported below.
+		if overlapping[p.Namespace+"/"+p.Name] && p.Status.CurrentHealthy < p.Status.ExpectedPods && !neverAllows(p) {
+			continue
+		}
+		rule := "PDB"
+		switch {
+		case p.Spec.MinAvailable != nil:
+			rule = "minAvailable=" + p.Spec.MinAvailable.String()
+		case p.Spec.MaxUnavailable != nil:
+			rule = "maxUnavailable=" + p.Spec.MaxUnavailable.String()
+		}
+		findings = append(findings, Finding{
+			Level:     level,
+			Kind:      "PodDisruptionBudget",
+			Namespace: p.Namespace,
+			Name:      p.Name,
+			Message:   fmt.Sprintf("%s with %d healthy of %d expected pods allows 0 disruptions", rule, p.Status.CurrentHealthy, p.Status.ExpectedPods) + suffix,
+			Fix:       pdbFix(p),
+			Docs:      docsPDB,
+		})
+	}
 	for _, o := range overlaps {
 		covered, evict := "covered by", "evict it"
 		if o.count > 1 {
@@ -112,6 +122,14 @@ func checkDrain(s *cluster.Snapshot) Result {
 
 func blocking(p policyv1.PodDisruptionBudget) bool {
 	return p.Status.ExpectedPods > 0 && p.Status.DisruptionsAllowed == 0
+}
+
+// neverAllows reports whether the PDB allows no disruptions however many pods are healthy.
+func neverAllows(p policyv1.PodDisruptionBudget) bool {
+	if m := p.Spec.MaxUnavailable; m != nil {
+		return m.String() == "0" || m.String() == "0%"
+	}
+	return p.Spec.MinAvailable != nil && p.Spec.MinAvailable.String() == "100%"
 }
 
 // pdbFix explains how to let a blocking PDB allow disruptions.

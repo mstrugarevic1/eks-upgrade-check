@@ -27,6 +27,7 @@ func deployment(ns, name string, replicas *int32, labels, nodeSelector map[strin
 			ObjectMeta: metav1.ObjectMeta{Labels: labels},
 			Spec:       corev1.PodSpec{NodeSelector: nodeSelector},
 		}},
+		Status: appsv1.DeploymentStatus{AvailableReplicas: 1},
 	}
 }
 
@@ -151,7 +152,10 @@ func TestStepsLeftOut(t *testing.T) {
 func TestDowntime(t *testing.T) {
 	web := map[string]string{"app": "web"}
 	s := snap()
+	crashing := deployment("app", "crashing", ptr(int32(1)), nil, nil)
+	crashing.Status.AvailableReplicas = 0
 	s.Deployments = []appsv1.Deployment{
+		crashing, // already down
 		deployment("app", "solo", ptr(int32(1)), map[string]string{"app": "solo"}, nil),
 		deployment("app", "default-replicas", nil, nil, nil),
 		deployment("app", "web", ptr(int32(1)), web, nil), // covered by a blocking PDB
@@ -161,6 +165,7 @@ func TestDowntime(t *testing.T) {
 	s.StatefulSets = []appsv1.StatefulSet{{
 		ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "data"},
 		Spec:       appsv1.StatefulSetSpec{Replicas: ptr(int32(1))},
+		Status:     appsv1.StatefulSetStatus{AvailableReplicas: 1},
 	}}
 	s.PDBs = []policyv1.PodDisruptionBudget{{
 		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "app"},

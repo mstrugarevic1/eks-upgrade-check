@@ -253,13 +253,16 @@ func pinned(s *cluster.Snapshot, key, value string) []string {
 }
 
 // downtime lists Deployments and StatefulSets with one replica, except the ones
-// already covered by a blocking PDB. EKS Auto Mode replaces nodes despite PDBs, so
+// that are already unavailable or covered by a blocking PDB. EKS Auto Mode replaces nodes despite PDBs, so
 // nothing is left out there.
 func downtime(s *cluster.Snapshot) []Downtime {
 	var out []Downtime
 	onlyAuto := checks.OnlyAutoMode(s)
 	for _, w := range checks.Workloads(s) {
 		if w.Replicas != nil && *w.Replicas != 1 { // nil defaults to 1
+			continue
+		}
+		if w.Available == 0 {
 			continue
 		}
 		if !onlyAuto && checks.BlockedByPDB(s, w.Namespace, w.Template.Labels) {

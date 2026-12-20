@@ -8,7 +8,7 @@ It prints the commands but never runs them, and changes nothing in the cluster o
 
 ![Sample report](docs/screenshot.png)
 
-The screenshot shows sample data. This is a personal project, tested with unit tests and on a local kind cluster, not yet run against a real EKS cluster.
+The screenshot shows sample data. This is a personal project, tested with unit tests, on a local kind cluster and on one EKS 1.34 test cluster.
 
 ## Install
 

@@ -20,6 +20,7 @@ var pinningCheck = Check{
 type Workload struct {
 	Kind, Namespace, Name string
 	Replicas              *int32
+	Available             int32
 	Template              corev1.PodTemplateSpec
 }
 
@@ -27,10 +28,10 @@ type Workload struct {
 func Workloads(s *cluster.Snapshot) []Workload {
 	var ws []Workload
 	for _, d := range s.Deployments {
-		ws = append(ws, Workload{"Deployment", d.Namespace, d.Name, d.Spec.Replicas, d.Spec.Template})
+		ws = append(ws, Workload{"Deployment", d.Namespace, d.Name, d.Spec.Replicas, d.Status.AvailableReplicas, d.Spec.Template})
 	}
 	for _, st := range s.StatefulSets {
-		ws = append(ws, Workload{"StatefulSet", st.Namespace, st.Name, st.Spec.Replicas, st.Spec.Template})
+		ws = append(ws, Workload{"StatefulSet", st.Namespace, st.Name, st.Spec.Replicas, st.Status.AvailableReplicas, st.Spec.Template})
 	}
 	return ws
 }

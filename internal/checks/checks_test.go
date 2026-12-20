@@ -377,6 +377,21 @@ func TestDrainBlockers(t *testing.T) {
 		t.Fatalf("grouped pods: %+v", r.Findings)
 	}
 
+	// The healthy count of an overlapping PDB can be out of date: only the overlap is
+	// reported, unless the PDB never allows disruptions.
+	stale := pdb("app", "a", 0, app)
+	stale.Spec.MaxUnavailable, stale.Spec.MinAvailable = nil, ptr(intstr.FromInt32(1))
+	stale.Status.ExpectedPods, stale.Status.CurrentHealthy = 2, 0
+	s.PDBs[0] = stale
+	if r = run(drainCheck, s); !slices.Equal(resources(r.Findings), []string{"Pod app/web-x"}) {
+		t.Fatalf("stale PDB: %+v", r.Findings)
+	}
+	s.PDBs[0].Spec = pdb("app", "a", 0, app).Spec // maxUnavailable=0
+	if r = run(drainCheck, s); len(r.Findings) != 2 {
+		t.Fatalf("overlapping PDB with maxUnavailable=0: %+v", r.Findings)
+	}
+	s.PDBs[0] = pdb("app", "a", 1, app)
+
 	// EKS Auto Mode on every node: WARN. With any other node: BLOCK.
 	s.PDBs = append(s.PDBs, pdb("cache", "redis", 0, map[string]string{"app": "redis"}))
 	s.Nodes = []corev1.Node{node("auto", true, map[string]string{ComputeTypeLabel: "auto"}), node("fg", true, map[string]string{ComputeTypeLabel: "fargate"})}
