@@ -12,7 +12,15 @@ It prints the commands but never runs them, and changes nothing in the cluster o
 
 ![Sample report](docs/screenshot.png)
 
-The screenshot shows sample data. This is a personal project, tested with unit tests and on a local kind cluster.
+The screenshot shows sample data. This is a personal project.
+
+## Tested on
+
+- Unit tests with fake Kubernetes and AWS data.
+- A local kind cluster, Kubernetes checks only.
+- An EKS 1.35 test cluster in `eu-west-1` with two managed AL2023 nodes, scanned for 1.36. Test workloads with a blocking PodDisruptionBudget, overlapping PodDisruptionBudgets, a pinned Deployment, a crashing Deployment, a pod without a controller and a webhook without endpoints were all reported.
+
+Karpenter, Fargate and self-managed nodes were not tested on a real EKS cluster, and the printed upgrade commands were not run.
 
 ## Install
 
