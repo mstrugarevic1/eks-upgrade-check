@@ -1,7 +1,7 @@
 # eks-upgrade-check
 
 [![test](https://github.com/mstrugarevic1/eks-upgrade-check/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mstrugarevic1/eks-upgrade-check/actions/workflows/ci.yml)
-![powered by Go](docs/powered-by-go.svg)
+![powered by Python](docs/powered-by-python.svg)
 ![AI assisted](docs/ai-assisted.svg)
 
 A read-only CLI that checks whether an EKS cluster is ready for a Kubernetes minor version upgrade.
@@ -12,15 +12,15 @@ It prints the commands but never runs them, and changes nothing in the cluster o
 
 ![Sample report](docs/screenshot.png)
 
-The screenshot shows sample data. This is a personal project, tested with unit tests, on a local kind cluster and on one EKS 1.34 test cluster.
+The screenshot shows sample data. This is a personal project, tested with unit tests and on a local kind cluster.
 
 ## Install
 
 ```bash
-go install github.com/mstrugarevic1/eks-upgrade-check@latest
+pipx install git+https://github.com/mstrugarevic1/eks-upgrade-check
 ```
 
-Or download a macOS binary from [Releases](https://github.com/mstrugarevic1/eks-upgrade-check/releases).
+It needs Python 3.11 or newer.
 
 ## Usage
 
@@ -69,10 +69,12 @@ aws eks create-access-entry --cluster-name <cluster> --principal-arn <role-arn> 
 - The Karpenter compatibility matrix is maintained by hand and covers Kubernetes versions up to 1.37.
 - EKS Auto Mode NodePool limits are not checked.
 - It does not run inside a pod; it needs a kubeconfig context.
+- It runs on macOS and Linux, not on Windows.
 
 ## Development
 
 ```bash
-make test
-make lint
+pip install -e ".[dev]"
+pytest
+ruff check .
 ```
