@@ -59,6 +59,9 @@ CHECKS ────────────────────────�
 
 UPGRADE STEPS ────────────────────────────────────────────────────────────────
 
+The commands are for reference, this tool does not run them. If you manage the
+cluster with Terraform, Ansible or eksctl, make the changes there.
+
 1. Fix the 2 blockers.
 
 2. Upgrade the control plane to 1.35:

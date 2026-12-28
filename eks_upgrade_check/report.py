@@ -65,6 +65,11 @@ RESULT_ICONS = {
 CONTROL_PLANE_TITLE = "Upgrade the control plane to"
 AUTO_MODE_TITLE = "EKS Auto Mode replaces its"
 
+STEPS_NOTE = (
+    "The commands are for reference, this tool does not run them. If you manage the cluster with Terraform, "
+    "Ansible or eksctl, make the changes there."
+)
+
 # A command at the end of a text: the whole text, or after ": ".
 COMMAND = re.compile(r"(?:^|: )((?:aws eks|kubectl) .*)$")
 
@@ -655,6 +660,8 @@ def step_lines(report: dict, color: bool) -> list[str]:
     if not report["steps"]:
         return []
     lines = section("UPGRADE STEPS", color)
+    if any("items" in step for step in report["steps"]):  # every item has a command
+        lines += [*wrap_text(STEPS_NOTE, 0, color), ""]
     for number, step in enumerate(report["steps"], start=1):
         items, notes = step.get("items", []), step.get("notes", [])
         end = ":" if items or notes else "."
