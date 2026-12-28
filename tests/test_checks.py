@@ -374,7 +374,6 @@ def test_pinned_workloads():
     assert resources(result) == [
         "Deployment app/by-affinity", "Deployment app/by-nodename", "Deployment app/by-selector"
     ]
-    assert checks.node_pins(both, group) == ["ng1"]
 
 
 # --- Workload health ---
@@ -576,7 +575,6 @@ def test_unhealthy_pod_eviction_policy(policy, healthy, status):
         pdb["spec"]["unhealthyPodEvictionPolicy"] = policy
     snap = make_snapshot(pdbs=[pdb])
     run(checks.check_drain, snap, status)
-    assert checks.blocked_by_pdb(snap, "app", APP) is (status == BLOCK)  # used by the downtime list
 
 
 @pytest.mark.parametrize(("toleration", "status"), [
@@ -621,13 +619,6 @@ def test_bare_pods():
         make_pod("done", phase="Succeeded"),
     ])
     assert resources(run(checks.check_drain, snap, WARN)) == ["Pod app/debug"]
-
-
-def test_blocked_by_pdb():
-    snap = make_snapshot(pdbs=[make_pdb("app", "web", 0, APP)])
-    assert checks.blocked_by_pdb(snap, "app", APP)
-    assert not checks.blocked_by_pdb(snap, "app", {"app": "solo"})
-    assert not checks.blocked_by_pdb(snap, "other", APP)
 
 
 @pytest.mark.parametrize(("selector", "labels", "expected"), [
@@ -706,7 +697,7 @@ def test_webhooks_ok():
 
 
 def test_managed_addons():
-    snap = make_snapshot(addons=[Addon("vpc-cni", "v1.15.0-eksbuild.1", default="v1.18.0-eksbuild.1")])
+    snap = make_snapshot(addons=[Addon("vpc-cni", "v1.15.0-eksbuild.1")])
     assert run(checks.check_addons, snap, OK).summary == "1 managed, 0 self-managed, all compatible"
     snap.addons[0].status = "DEGRADED"
     run(checks.check_addons, snap, WARN)
@@ -732,14 +723,14 @@ def test_self_managed_addons(tag, message):
 
 def test_amis():
     snap = make_snapshot(node_groups=[
-        NodeGroup("ng1", "AL2023_x86_64_STANDARD", target_release="1.30.8-20261205"),
-        NodeGroup("br", "BOTTLEROCKET_ARM_64", target_release="1.30.0-abc123"),
+        NodeGroup("ng1", "AL2023_x86_64_STANDARD"),
+        NodeGroup("br", "BOTTLEROCKET_ARM_64"),
     ])
     assert run(checks.check_amis, snap, OK).summary == "AMI published for 1.30 for every node group"
 
     snap.node_groups.append(NodeGroup("custom", "CUSTOM"))
     assert run(checks.check_amis, snap, OK).summary == (
-        "AMI published for 1.30 for 2 node groups; 1 with a custom or other AMI type (see upgrade steps)"
+        "AMI published for 1.30 for 2 node groups; 1 with a custom or other AMI type (not checked)"
     )
 
     snap.node_groups.append(NodeGroup("al2", "AL2_x86_64", target_release_missing=True))

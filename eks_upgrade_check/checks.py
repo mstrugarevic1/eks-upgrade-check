@@ -142,9 +142,6 @@ class Workload:
     kind: str
     namespace: str
     name: str
-    replicas: int
-    available: int
-    labels: dict[str, str]  # pod labels
     pod_spec: dict
 
 
@@ -184,16 +181,8 @@ def workloads(snap: Snapshot) -> list[Workload]:
     result = []
     for kind, objects in (("Deployment", snap.deployments), ("StatefulSet", snap.stateful_sets)):
         for obj in objects:
-            template = obj["spec"].get("template", {})
-            result.append(Workload(
-                kind=kind,
-                namespace=obj["metadata"]["namespace"],
-                name=obj["metadata"]["name"],
-                replicas=obj["spec"].get("replicas", 1),  # not set means 1
-                available=obj.get("status", {}).get("availableReplicas", 0),
-                labels=labels_of(template),
-                pod_spec=template.get("spec", {}),
-            ))
+            meta, pod_spec = obj["metadata"], obj["spec"].get("template", {}).get("spec", {})
+            result.append(Workload(kind, meta["namespace"], meta["name"], pod_spec))
     return result
 
 
@@ -260,7 +249,7 @@ def check_version(snap: Snapshot) -> Result:
 def check_status(snap: Snapshot) -> Result:
     """The cluster and its managed node groups must be ACTIVE."""
     findings = []
-    if not cluster_active(snap):
+    if snap.cluster and snap.cluster.get("status") != "ACTIVE":
         findings.append(Finding(
             BLOCK, "EKS cluster", snap.cluster_name,
             f"has status {snap.cluster.get('status', '')}",
@@ -282,11 +271,6 @@ def check_status(snap: Snapshot) -> Result:
     if snap.node_groups:
         return Result(f"cluster and {plural(len(snap.node_groups), 'node group')} ACTIVE", findings)
     return Result("cluster ACTIVE, no managed node groups", findings)
-
-
-def cluster_active(snap: Snapshot) -> bool:
-    """Tell whether EKS accepts an update; a status that could not be read counts as ACTIVE."""
-    return not snap.cluster or snap.cluster.get("status") == "ACTIVE"
 
 
 # --- Upgrade Insights ---
@@ -485,13 +469,10 @@ def self_managed(node: dict) -> bool:
 
 
 def check_pinning(snap: Snapshot) -> Result:
-    """Find workloads that cannot follow their pods to replacement nodes.
-
-    Pins to a node group or NodePool are listed in the upgrade steps instead.
-    """
+    """Find workloads that cannot follow their pods to replacement nodes."""
     findings = []
     for workload in workloads(snap):
-        hosts = node_pins(workload.pod_spec, HOSTNAME_LABEL)
+        hosts = pinned_hosts(workload.pod_spec)
         if hosts:
             findings.append(Finding(
                 WARN, workload.kind, workload.name,
@@ -504,20 +485,20 @@ def check_pinning(snap: Snapshot) -> Result:
     return Result("no workload pinned to a hostname", findings)
 
 
-def node_pins(pod_spec: dict, label: str) -> list[str]:
-    """Return the values of a node label that a pod spec requires."""
+def pinned_hosts(pod_spec: dict) -> list[str]:
+    """Return the hostnames that a pod spec requires."""
     values = set()
-    if label == HOSTNAME_LABEL and pod_spec.get("nodeName"):
+    if pod_spec.get("nodeName"):
         values.add(pod_spec["nodeName"])
     selector = pod_spec.get("nodeSelector") or {}
-    if label in selector:
-        values.add(selector[label])
+    if HOSTNAME_LABEL in selector:
+        values.add(selector[HOSTNAME_LABEL])
     affinity = (pod_spec.get("affinity") or {}).get("nodeAffinity") or {}
     required = affinity.get("requiredDuringSchedulingIgnoredDuringExecution") or {}
     terms = required.get("nodeSelectorTerms") or []
     if len(terms) == 1:  # several terms are ORed, so none of them pins the pod
         for expression in terms[0].get("matchExpressions") or []:
-            if expression["key"] == label and expression["operator"] == "In":
+            if expression["key"] == HOSTNAME_LABEL and expression["operator"] == "In":
                 values.update(expression["values"])
     return sorted(values)
 
@@ -741,14 +722,6 @@ def expression_matches(expression: dict, labels: dict[str, str]) -> bool:
         return key in labels
     if operator == "DoesNotExist":
         return key not in labels
-    return False
-
-
-def blocked_by_pdb(snap: Snapshot, namespace: str, labels: dict[str, str]) -> bool:
-    """Tell whether pods with these labels are covered by a PDB that allows no disruptions."""
-    for pdb in snap.pdbs:
-        if pdb_blocks(pdb) and pdb_covers(pdb, namespace, labels):
-            return True
     return False
 
 
@@ -1004,7 +977,7 @@ def check_amis(snap: Snapshot) -> Result:
         known = plural(len(snap.node_groups) - unknown, "node group")
         summary = (
             f"AMI published for {snap.target} for {known}; "
-            f"{unknown} with a custom or other AMI type (see upgrade steps)"
+            f"{unknown} with a custom or other AMI type (not checked)"
         )
     return Result(summary, findings)
 

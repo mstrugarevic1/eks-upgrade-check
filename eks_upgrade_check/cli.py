@@ -15,10 +15,9 @@ from eks_upgrade_check.report import build_report, render_json, render_terminal,
 EXIT_FAILED = 3  # failed scan or invalid input; the report sets 0, 1, 2 or 3 itself
 
 SCAN_DESCRIPTION = """\
-Checks an EKS cluster before a minor version upgrade and prints what blocks it, what to
-look at, and the upgrade steps with exact versions and aws eks commands.
-It is read-only: it only calls Get, List and Describe APIs, and prints commands without
-running them.
+Checks an EKS cluster before a minor version upgrade and lists the problems it finds,
+with a fix for each.
+It is read-only: it only calls Get, List and Describe APIs.
 Exit codes: 0 ready, 1 warnings only, 2 blockers, 3 a check could not run, the scan failed
 or the input is invalid."""
 

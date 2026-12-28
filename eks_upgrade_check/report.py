@@ -1,4 +1,4 @@
-"""Builds the upgrade steps, the downtime list and the report, and prints the report.
+"""Builds the report and prints it.
 
 The report is a plain dict with the same shape as the JSON output. The terminal output
 is made from the same dict.
@@ -13,32 +13,21 @@ from datetime import UTC, datetime
 from eks_upgrade_check.checks import (
     BLOCK,
     NODEGROUP_LABEL,
-    NODEPOOL_LABEL,
     NOT_CHECKED,
     NOT_USED,
     OK,
     WARN,
     Result,
-    al2_node_group,
-    auto_mode_nodes,
     az_count,
-    blocked_by_pdb,
-    cluster_active,
     day,
     fargate_pods,
-    has_al2_ami,
     hybrid_nodes,
     labels_of,
-    no_al2_ami,
-    node_pins,
-    only_auto_mode,
-    pinned_ami,
     plural,
     self_managed,
     version_tag,
-    workloads,
 )
-from eks_upgrade_check.collect import AMI_PARAMETERS, NodeGroup, Snapshot, parse_semver
+from eks_upgrade_check.collect import Snapshot
 
 UP_TO_DATE = "UP_TO_DATE"  # already on the latest EKS version; nothing was checked
 
@@ -49,252 +38,22 @@ CHECK_WIDTH = 21  # CHECKS names
 COLORS = {"bold": "1", "red": "31;1", "yellow": "33", "cyan": "36", "green": "32", "gray": "90"}
 # Icon and color per check status, in the order in which the checks are printed.
 STATUS_ICONS = {
-    BLOCK: ("✗", "red"),
-    WARN: ("!", "yellow"),
-    NOT_CHECKED: ("!", "yellow"),
     OK: ("✓", "green"),
     NOT_USED: ("–", "gray"),
+    NOT_CHECKED: ("!", "yellow"),
+    WARN: ("!", "yellow"),
+    BLOCK: ("✗", "red"),
 }
 RESULT_ICONS = {
     "NOT_READY": ("✗", "red"),
-    "INCOMPLETE": ("!", "cyan"),
+    "INCOMPLETE": ("!", "yellow"),
     "READY_WITH_WARNINGS": ("!", "yellow"),
     "READY": ("✓", "green"),
     UP_TO_DATE: ("✓", "green"),
 }
 
-# Step titles that the rollback line looks for.
-CONTROL_PLANE_TITLE = "Upgrade the control plane to"
-AUTO_MODE_TITLE = "EKS Auto Mode replaces its"
-
-STEPS_NOTE = (
-    "The commands are for reference, this tool does not run them. If you manage the cluster with Terraform, "
-    "Ansible or eksctl, make the changes there."
-)
-
 # A command at the end of a text: the whole text, or after ": ".
 COMMAND = re.compile(r"(?:^|: )((?:aws eks|kubectl) .*)$")
-
-
-# --- Upgrade steps ---
-
-
-def make_step(title: str, items: list[dict] | None = None, notes: list[str] | None = None) -> dict:
-    """Return a step; empty items and notes are left out of the JSON."""
-    return without_empty({"title": title, "items": items, "notes": notes})
-
-
-def make_item(name: str, current: str, target: str, command: str) -> dict:
-    return without_empty({"name": name, "from": current, "to": target, "command": command})
-
-
-def without_empty(fields: dict) -> dict:
-    return {key: value for key, value in fields.items() if value}
-
-
-def build_steps(snap: Snapshot, results: list[Result]) -> list[dict]:
-    """Return the steps that apply, in order.
-
-    Steps that need data that could not be read are left out.
-    """
-    steps = []
-    blockers = 0
-    for result in results:
-        blockers += len([finding for finding in result.findings if finding.level == BLOCK])
-    if blockers:
-        steps.append(make_step(f"Fix the {plural(blockers, 'blocker')}"))
-
-    after = "after the control plane upgrade"
-    if snap.cluster_name and snap.region:
-        steps.append(control_plane_step(snap))
-        after = f"after step {len(steps)}"
-
-    for step in (
-        addons_step(snap),
-        node_groups_step(snap),
-        karpenter_step(snap, after),
-        auto_mode_step(snap, after),
-        self_managed_nodes_step(snap),
-        hybrid_nodes_step(snap),
-        fargate_step(snap, after),
-    ):
-        if step:
-            steps.append(step)
-    return steps
-
-
-def control_plane_step(snap: Snapshot) -> dict:
-    command = (
-        f"aws eks update-cluster-version --region {snap.region} --name {snap.cluster_name} "
-        f"--kubernetes-version {snap.target}"
-    )
-    return make_step(f"{CONTROL_PLANE_TITLE} {snap.target}", [{"command": command}])
-
-
-def addons_step(snap: Snapshot) -> dict | None:
-    if snap.failed("addons"):
-        return None
-    items, notes = [], []
-    for addon in snap.addons:
-        target = addon.default or addon.latest
-        if not needs_update(addon.version, target):
-            continue
-        items.append(make_item(
-            addon.name, addon.version, target,
-            f"aws eks update-addon --region {snap.region} --cluster-name {snap.cluster_name} "
-            f"--addon-name {addon.name} --addon-version {target}",
-        ))
-        if addon.configured:
-            notes.append(
-                f"{addon.name} has custom configuration, check it against the new version: "
-                f"aws eks describe-addon-configuration --region {snap.region} --addon-name {addon.name} --addon-version {target}"
-            )
-    for addon in snap.self_managed_addons:
-        if needs_update(addon.tag, addon.default):
-            notes.append(f"Self-managed {addon.name}: set the image tag to {addon.default} yourself.")
-    if items:
-        return make_step("Update the managed add-ons", items, notes)
-    if notes:
-        return make_step("Update the self-managed add-ons", items, notes)
-    return None
-
-
-def needs_update(current: str, target: str) -> bool:
-    """Tell whether to move an add-on to target. It never suggests a downgrade."""
-    if not target:
-        return False
-    current_version, target_version = parse_semver(current), parse_semver(target)
-    if not current_version or not target_version:
-        return current != target
-    return current_version < target_version
-
-
-def node_groups_step(snap: Snapshot) -> dict | None:
-    if snap.failed("nodegroups") or not snap.node_groups:
-        return None
-    items, notes = [], []
-    for group in snap.node_groups:
-        if group.ami_type == "CUSTOM":
-            notes.append(f"{group.name}: update the AMI in the launch template yourself.")
-        elif al2_node_group(group) and not has_al2_ami(snap.target):
-            notes.append(f"{group.name}: move to a new node group with AL2023 or Bottlerocket (see CHECKS).")
-        elif group.ami_type not in AMI_PARAMETERS:
-            notes.append(f"{group.name}: check the {group.ami_type} release for {snap.target} yourself.")
-        elif group.target_release_missing:
-            notes.append(f"{group.name}: no {group.ami_type} release for {snap.target} yet (see CHECKS).")
-        else:
-            items.append(node_group_item(snap, group))
-            if not group.target_release:
-                notes.append(
-                    f"{group.name}: AMI release not checked (see CHECKS); "
-                    "without --release-version EKS uses the latest one."
-                )
-    for group in snap.node_groups:
-        names = pinned_workloads(snap, NODEGROUP_LABEL, group.name)
-        if names:
-            notes.append(
-                f"Pinned to {group.name} (fine for this in-place update; change them before moving to a new "
-                f"node group): {', '.join(names)}"
-            )
-    return make_step("Update the managed node groups", items, notes)
-
-
-def node_group_item(snap: Snapshot, group: NodeGroup) -> dict:
-    command = (
-        f"aws eks update-nodegroup-version --region {snap.region} --cluster-name {snap.cluster_name} "
-        f"--nodegroup-name {group.name} --kubernetes-version {snap.target}"
-    )
-    if not group.target_release:  # the AMI release could not be read
-        return make_item(group.name, group.release_version, f"latest AMI for {snap.target}", command)
-    command += f" --release-version {group.target_release}"
-    return make_item(group.name, group.release_version, group.target_release, command)
-
-
-def karpenter_step(snap: Snapshot, after: str) -> dict | None:
-    if snap.failed("deployments", "karpenter") or not snap.karpenter or not snap.karpenter.node_classes:
-        return None
-    latest, notes = [], []
-    for node_class in snap.karpenter.node_classes:
-        if pinned_ami(node_class) or no_al2_ami(node_class, snap.target):
-            notes.append(
-                f"Update amiSelectorTerms in EC2NodeClass {node_class.name} for {snap.target}; "
-                "drift then replaces its nodes."
-            )
-        else:
-            latest.append(f"EC2NodeClass {node_class.name} uses {', '.join(node_class.ami_terms)}")
-    title = f"Karpenter nodes are replaced by drift {after}"
-    if latest:
-        title += f" ({'; '.join(latest)})"
-    for pool in snap.karpenter.node_pools:
-        names = pinned_workloads(snap, NODEPOOL_LABEL, pool.name)
-        if names:
-            notes.append(
-                f"Pinned to NodePool {pool.name} (fine for drift; change them before moving to a new NodePool): "
-                f"{', '.join(names)}"
-            )
-    return make_step(title, notes=notes)
-
-
-def auto_mode_step(snap: Snapshot, after: str) -> dict | None:
-    count = auto_mode_nodes(snap)
-    if not count:
-        return None
-    return make_step(f"{AUTO_MODE_TITLE} {plural(count, 'node')} {after}")
-
-
-def self_managed_nodes_step(snap: Snapshot) -> dict | None:
-    count = count_self_managed(snap)
-    if not count:
-        return None
-    nodes = plural(count, "self-managed node")
-    return make_step(f"Replace the {nodes} yourself (new AMI in their launch template)")
-
-
-def hybrid_nodes_step(snap: Snapshot) -> dict | None:
-    count = hybrid_nodes(snap)
-    return make_step(f"Upgrade the {plural(count, 'hybrid node')} yourself") if count else None
-
-
-def fargate_step(snap: Snapshot, after: str) -> dict | None:
-    count = fargate_pods(snap)
-    if not count:
-        return None
-    pods = plural(count, "Fargate pod")
-    return make_step(f"Restart the {pods} {after}; they keep their kubelet version until recreated")
-
-
-def count_self_managed(snap: Snapshot) -> int:
-    return len([node for node in snap.nodes if self_managed(node)])
-
-
-def pinned_workloads(snap: Snapshot, label: str, value: str) -> list[str]:
-    """Return the workloads whose pods require the node label label=value."""
-    names = []
-    for workload in workloads(snap):
-        if value in node_pins(workload.pod_spec, label):
-            names.append(f"{workload.namespace}/{workload.name}")
-    return sorted(names)
-
-
-# --- Downtime ---
-
-
-def build_downtime(snap: Snapshot) -> list[dict]:
-    """List the single-replica workloads that go down while their node is replaced.
-
-    Workloads that are already down are left out, and so are workloads covered by a
-    blocking PDB, unless EKS Auto Mode replaces the nodes: it does so despite PDBs.
-    """
-    downtime = []
-    ignore_pdbs = only_auto_mode(snap)
-    for workload in workloads(snap):
-        if workload.replicas != 1 or workload.available == 0:
-            continue
-        if not ignore_pdbs and blocked_by_pdb(snap, workload.namespace, workload.labels):
-            continue
-        resource = f"{workload.kind} {workload.namespace}/{workload.name}"
-        downtime.append({"resource": resource, "reason": "1 replica"})
-    return sorted(downtime, key=lambda entry: entry["resource"])
 
 
 # --- Report ---
@@ -303,7 +62,6 @@ def build_downtime(snap: Snapshot) -> list[dict]:
 def build_report(snap: Snapshot, results: list[Result]) -> dict:
     """Build the report. results is empty when there is nothing to upgrade."""
     checks, findings = [], []
-    upgradable = snap.target and cluster_active(snap)  # EKS rejects an update in any other status
     for result in results:
         checks.append({"name": result.check, "status": result.status, "summary": result.summary})
         for finding in result.findings:
@@ -322,8 +80,6 @@ def build_report(snap: Snapshot, results: list[Result]) -> dict:
         "cluster": cluster_facts(snap),
         "checks": checks,
         "findings": findings,
-        "steps": build_steps(snap, results) if upgradable else [],
-        "downtime": build_downtime(snap) if upgradable else [],
     }
     if snap.target:
         report["result"], report["exit_code"] = outcome(
@@ -351,6 +107,14 @@ def outcome(blockers: int, not_checked: int, warnings: int) -> tuple[str, int]:
     if warnings:
         return "READY_WITH_WARNINGS", 1
     return "READY", 0
+
+
+def count_self_managed(snap: Snapshot) -> int:
+    return len([node for node in snap.nodes if self_managed(node)])
+
+
+def without_empty(fields: dict) -> dict:
+    return {key: value for key, value in fields.items() if value}
 
 
 def format_time(moment: datetime) -> str:
@@ -486,18 +250,16 @@ def render_terminal(report: dict, color: bool = False) -> str:
     head += [f"context {report['context']}", minute(report["scanned_at"])]
 
     lines = [paint(" · ".join(head), "bold", color)]
-    lines += section("CLUSTER", color) + cluster_lines(cluster)
+    lines += section("Cluster", color) + cluster_lines(cluster)
     if report["result"] != UP_TO_DATE:
-        lines += section("CHECKS", color) + check_lines(report, color)
-        lines += step_lines(report, color)
-        lines += downtime_lines(report["downtime"], color)
-    lines += section("RESULT", color) + [result_line(report, color)]
+        lines += section("Checks", color) + check_lines(report, color)
+    lines += section("Result", color) + result_lines(report, color)
     return "\n".join(lines) + "\n"
 
 
 def section(title: str, color: bool) -> list[str]:
-    line = "─" * (WIDTH - len(title) - 1)
-    return ["", f"{paint(title, 'bold', color)} {paint(line, 'gray', color)}", ""]
+    line = "─" * (WIDTH - len(title) - 4)
+    return ["", f"{paint('──', 'gray', color)} {paint(title, 'bold', color)} {paint(line, 'gray', color)}", ""]
 
 
 def minute(timestamp: str) -> str:
@@ -635,7 +397,7 @@ def with_marker(marker: str, lines: list[str], indent: int) -> list[str]:
 
 
 def check_lines(report: dict, color: bool) -> list[str]:
-    """Print the checks with a problem first, each with its findings, then one line per other check.
+    """Print one line per check that passed, then the others with their findings, the worst last.
 
     Checks that were not run for the same reason are printed together.
     """
@@ -654,6 +416,8 @@ def check_lines(report: dict, color: bool) -> list[str]:
         if status == NOT_USED:
             lines.append(paint(f"[{icon}] {name:<{CHECK_WIDTH}}{check['summary']}", style, color))
             continue
+        if lines and lines[-1]:
+            lines.append("")
         same_reason = not_checked.get(check["summary"], []) if status == NOT_CHECKED else []
         if len(same_reason) > 1:
             if name == same_reason[0]:
@@ -683,73 +447,25 @@ def finding_lines(finding: dict, color: bool) -> list[str]:
     return lines
 
 
-def step_lines(report: dict, color: bool) -> list[str]:
-    if not report["steps"]:
-        return []
-    lines = section("UPGRADE STEPS", color)
-    if any("items" in step for step in report["steps"]):  # every item has a command
-        lines += [*wrap_text(STEPS_NOTE, 0, color), ""]
-    for number, step in enumerate(report["steps"], start=1):
-        items, notes = step.get("items", []), step.get("notes", [])
-        end = ":" if items or notes else "."
-        lines += with_marker(f"{number}.", wrap_text(step["title"] + end, 3, color), 0)
-        width = max((len(item.get("name", "")) for item in items), default=0)
-        for item in items:
-            if "name" in item:
-                lines.append(f"     {item['name']:<{width}}  {item.get('from', '')} → {item['to']}")
-                lines += wrap_text(item["command"], 7, color)
-            else:
-                lines += wrap_text(item["command"], 5, color)
-        for note in notes:
-            lines += wrap_text(note, 3, color)
-        lines.append("")
-    rollback = rollback_text(report)
-    return lines + wrap_text(rollback, 0, color) if rollback else lines[:-1]
-
-
-def rollback_text(report: dict) -> str:
-    """Tell how long the control plane can be rolled back, or "" when it can't or is not upgraded.
-
-    Conditions: https://docs.aws.amazon.com/eks/latest/userguide/rollback-cluster.html
-    """
+def result_lines(report: dict, color: bool) -> list[str]:
+    """Print the number of problems, blockers and warnings together, and of the checks that did not run."""
     cluster = report["cluster"]
-    titles = [step["title"] for step in report["steps"]]
-    support = (cluster["support"] or {}).get("status")
-    if not any(title.startswith(CONTROL_PLANE_TITLE) for title in titles) or support == "UNSUPPORTED":
-        return ""
-    text = f"Rollback to {cluster['current_version']} is possible for 7 days. Roll back the nodes first"
-    if any(title.startswith(AUTO_MODE_TITLE) for title in titles):
-        text += "; EKS does this itself for Auto Mode nodes"
-    text += "."
-    if cluster["fargate_pods"]:
-        text += " Delete the Fargate pods too and recreate them after the rollback."
-    if support == "EXTENDED" and cluster.get("upgrade_policy") == "STANDARD":
-        text += " Change the upgrade policy to EXTENDED before the rollback."
-    return text
-
-
-def downtime_lines(downtime: list[dict], color: bool) -> list[str]:
-    if not downtime:
-        return []
-    width = max(len(entry["resource"]) for entry in downtime)
-    lines = section("DOWNTIME WHILE NODES ROTATE", color)
-    for entry in downtime:
-        lines.append(f"{entry['resource']:<{width}}   {entry['reason']}")
-    return lines
-
-
-def result_line(report: dict, color: bool) -> str:
+    problems = count_findings(report, BLOCK) + count_findings(report, WARN)
+    not_checked = count_not_checked(report)
+    not_run = f"{plural(not_checked, 'check')} did not run"
+    lines = []
     if report["result"] == UP_TO_DATE:
-        text = f"Already on the latest EKS version ({report['cluster']['current_version']}). Nothing to upgrade."
-    else:
-        counts = [
-            plural(count_findings(report, BLOCK), "blocker"),
-            plural(count_findings(report, WARN), "warning"),
-        ]
-        not_checked = count_not_checked(report)
+        text = f"Already on the latest EKS version ({cluster['current_version']})"
+    elif problems:
+        text = f"{plural(problems, 'problem')} found"
+        them = "it" if problems == 1 else "them"
+        lines.append(f"If you continue with the upgrade to {cluster['target_version']}, you might run into {them}.")
         if not_checked:
-            counts.append(f"{not_checked} not checked")
-        text = " · ".join(counts)
+            lines.append(f"{not_run}.")
+    elif not_checked:
+        text = f"No problems found, but {not_run}"
+    else:
+        text = "No problems found"
+        lines.append(f"The tool found nothing that would stop the upgrade to {cluster['target_version']}.")
     icon, style = RESULT_ICONS[report["result"]]
-    label = f"{icon} {report['result'].replace('_', ' ')}"
-    return f"{paint(label, style, color)}  {text}"
+    return [paint(f"{icon} {text}", style, color)] + [f"  {line}" for line in lines]

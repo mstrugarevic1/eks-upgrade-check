@@ -101,9 +101,6 @@ class Addon:
     name: str
     version: str
     status: str = "ACTIVE"
-    configured: bool = False  # has custom configuration values
-    default: str = ""  # default version for the target
-    latest: str = ""  # newest version compatible with the target
 
 
 @dataclass
@@ -129,7 +126,6 @@ class NodeGroup:
     desired_size: int = 0
     max_unavailable: int = 0  # 0 when not set
     max_unavailable_percentage: int = 0  # 0 when not set
-    target_release: str = ""  # recommended AMI release for the target; "" when unknown
     target_release_missing: bool = False  # AWS publishes no release for the target
 
 
@@ -376,10 +372,6 @@ def one_line(text: str, limit: int) -> str:
 # --- Versions and names ---
 
 GENERIC_VERSION = re.compile(r"\s*v?((?:0|[1-9][0-9]*)(?:\.[0-9]+)+)")
-SEMANTIC_VERSION = re.compile(
-    r"\s*v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
-    r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?\s*"
-)
 
 
 def parse_version(text: str) -> tuple[int, ...] | None:
@@ -391,26 +383,6 @@ def parse_version(text: str) -> tuple[int, ...] | None:
     while len(numbers) < 3:
         numbers.append(0)
     return tuple(numbers)
-
-
-def parse_semver(text: str) -> tuple | None:
-    """Parse a version such as v1.19.2-eksbuild.1 into a tuple that sorts like semver."""
-    match = SEMANTIC_VERSION.fullmatch(text)
-    if not match:
-        return None
-    major, minor, patch, suffix = match.groups()
-    numbers = (int(major), int(minor), int(patch))
-    if suffix is None:
-        return numbers, 1, ()  # a version without a suffix is newer than one with a suffix
-    parts = []
-    for part in suffix.split("."):
-        parts.append((0, int(part), "") if part.isdigit() else (1, 0, part))
-    return numbers, 0, tuple(parts)
-
-
-def newest_version(versions: list[str]) -> str:
-    valid = [version for version in versions if parse_semver(version)]
-    return max(valid, key=parse_semver, default="")
 
 
 def minor_version(text: str) -> str:
@@ -1118,15 +1090,8 @@ def collect_addons(snap: Snapshot, clients: Clients) -> None:
         response = api_call(
             clients, "eks:DescribeAddon", clients.eks.describe_addon, clusterName=snap.cluster_name, addonName=name
         )
-        compatible, default = addon_versions(clients, name, snap.target)
-        snap.addons.append(Addon(
-            name=name,
-            version=response["addon"].get("addonVersion", ""),
-            status=response["addon"].get("status", ""),
-            configured=bool(response["addon"].get("configurationValues")),
-            default=default,
-            latest=newest_version(compatible),
-        ))
+        addon = response["addon"]
+        snap.addons.append(Addon(name, addon.get("addonVersion", ""), addon.get("status", "")))
     for addon, kind, workload in CORE_ADDONS:
         if addon in names:
             continue
@@ -1171,14 +1136,13 @@ def addon_versions(clients: Clients, name: str, target: str) -> tuple[list[str],
 
 
 def collect_amis(snap: Snapshot, clients: Clients) -> None:
-    """Read the recommended AMI release for the target for each known AMI type."""
+    """Find the node groups whose AMI type has no recommended release for the target."""
     for group in snap.node_groups:
         if group.ami_type not in AMI_PARAMETERS:
             continue
         name = AMI_PARAMETERS[group.ami_type].format(snap.target)
         try:
-            response = api_call(clients, "ssm:GetParameter", clients.ssm.get_parameter, Name=name)
-            group.target_release = response["Parameter"]["Value"]
+            api_call(clients, "ssm:GetParameter", clients.ssm.get_parameter, Name=name)
         except CallError as err:
             if error_code(err.error) != "ParameterNotFound":
                 raise

@@ -25,7 +25,7 @@ Version and support (AWS)
 Docs: [Kubernetes versions on EKS](https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html)
 
 EKS status (AWS)
-- BLOCK: cluster not ACTIVE; the upgrade steps and the downtime list are left out
+- BLOCK: cluster not ACTIVE
 - WARN: managed node group not ACTIVE
 
 Docs: [update a cluster](https://docs.aws.amazon.com/eks/latest/userguide/update-cluster.html), [node group errors](https://docs.aws.amazon.com/eks/latest/userguide/troubleshooting.html#troubleshoot-managed-node-groups)
@@ -138,7 +138,3 @@ ENI quota (AWS)
 - WARN: network interfaces in the region at 80% of the quota or more
 
 Docs: [request a quota increase](https://docs.aws.amazon.com/servicequotas/latest/userguide/request-quota-increase.html)
-
-## Rollback
-
-The line after the upgrade steps follows the [EKS rollback conditions](https://docs.aws.amazon.com/eks/latest/userguide/rollback-cluster.html). It is left out when the current version is out of extended support. The tool does not check the other conditions, such as add-on versions that the previous version does not support; EKS lists them as rollback readiness insights after the upgrade.
