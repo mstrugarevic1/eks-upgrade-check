@@ -23,7 +23,7 @@ from eks_upgrade_check.collect import (
 
 NOW = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
 APP = {"app": "web"}
-REPLICA_SET = [{"kind": "ReplicaSet", "name": "web-1"}]
+REPLICA_SET = [{"kind": "ReplicaSet", "name": "web-1", "controller": True}]
 
 
 def make_snapshot(**fields) -> Snapshot:
@@ -67,10 +67,13 @@ def make_pod(name, labels=None, owners=None, phase="Running", **meta) -> dict:
     }
 
 
-def make_deployment(name, pod_spec=None, replicas=2, available=2) -> dict:
+def make_deployment(name, pod_spec=None, replicas=2, available=2, labels=None) -> dict:
     return {
         "metadata": {"name": name, "namespace": "app"},
-        "spec": {"replicas": replicas, "template": {"spec": pod_spec or {}}},
+        "spec": {
+            "replicas": replicas, "selector": {"matchLabels": labels or {"app": name}},
+            "template": {"spec": pod_spec or {}},
+        },
         "status": {"availableReplicas": available},
     }
 
@@ -133,6 +136,9 @@ def test_finish_sorts_and_counts():
     checks.finish(result)
     assert (result.status, result.summary) == (BLOCK, "2 blockers, 1 warning")
     assert resources(result) == ["Pod a/b", "Pod a/y", "Pod b/x"]
+    result = Result("", [finding(WARN, "a", "a"), finding(BLOCK, "b", "x")])
+    checks.finish(result)
+    assert resources(result) == ["Pod b/x", "Pod a/a"]  # blockers first
     assert Finding(BLOCK, "Cluster subnets", "", "", "", "").resource == "Cluster subnets"
 
 
@@ -140,9 +146,9 @@ def test_finish_sorts_and_counts():
 
 
 @pytest.mark.parametrize(("standard", "extended", "message"), [
-    ("2025-03-23", "2026-03-23", "extended support ended 2026-03-23"),
-    ("2026-03-23", "2027-03-23", "in extended support since 2026-03-23 (extra cost), ends 2027-03-23"),
-    ("2027-01-10", "2028-01-10", "standard support ends 2027-01-10"),
+    ("2025-03-23", "2026-03-23", "is out of extended support since 2026-03-23"),
+    ("2026-03-23", "2027-03-23", "is in extended support until 2027-03-23 (extra cost)"),
+    ("2027-01-10", "2028-01-10", "leaves standard support on 2027-01-10"),
 ])
 def test_version_warnings(standard, extended, message):
     snap = make_snapshot(versions={"1.29": support_dates(standard, extended)})
@@ -217,9 +223,10 @@ def test_insights():
     result = run(checks.check_insights, snap, BLOCK)
     assert result.summary == "1 blocker, 2 warnings"
     findings = {finding.resource: finding for finding in result.findings}
-    assert findings['Insight "Addons"'].message == "EKS could not evaluate this insight"
+    assert findings['Insight "Addons"'].message == "could not be evaluated by EKS"
     blocker = findings['Insight "Deprecated APIs"']
     assert (blocker.level, blocker.fix) == (BLOCK, "do the thing")
+    assert blocker.message == "has status ERROR: removed API in use"
     assert blocker.details == [
         "r1", "r2", "r3", "r4", "r5", "+2 more",
         "/apis/a/v1beta1/x → /apis/a/v1/x", "  helm/3.14: 12 requests in the last 30 days",
@@ -240,7 +247,7 @@ def test_nodes():
     snap.nodes = [make_node("a", ready=False)]
     run(checks.check_nodes, snap, WARN)
     snap.nodes = [make_node("a") | {"spec": {"unschedulable": True}}]
-    assert run(checks.check_nodes, snap, WARN).findings[0].message == "node is cordoned"
+    assert run(checks.check_nodes, snap, WARN).findings[0].message == "is cordoned, so drained pods have less room"
 
     assert not checks.self_managed(make_node("a", labels={checks.NODEGROUP_LABEL: "ng1"}))
     assert checks.self_managed(make_node("b"))
@@ -287,9 +294,9 @@ def test_stuck_terminating():
         pods=[stuck, make_pod("fresh", phase="Pending", deletionTimestamp=recent, finalizers=["x"])],
     )
     result = run(checks.check_workloads, snap, WARN)
-    assert {finding.resource: finding.message for finding in result.findings} == {
-        "Pod app/stuck": "Terminating for 2h0m0s on node ip-1; finalizers: example.com/cleanup",
-        "Namespace old-app": f"Terminating for 2h0m0s; {remaining}",
+    assert {finding.resource: (finding.message, finding.details) for finding in result.findings} == {
+        "Pod app/stuck": ("is Terminating for 2h0m0s", ["stuck, on node ip-1, finalizers: example.com/cleanup"]),
+        "Namespace old-app": ("is Terminating for 2h0m0s", [remaining]),
     }
 
 
@@ -298,13 +305,82 @@ def test_workloads():
     run(checks.check_workloads, snap, OK)
 
     crash = make_pod("crash", creationTimestamp=timestamp(timedelta()))
-    crash["status"]["containerStatuses"] = [{"state": {"waiting": {"reason": "CrashLoopBackOff"}}}]
+    crash["status"]["containerStatuses"] = [CRASHING]
     snap.pods = [crash, make_pod("stuck", phase="Pending", creationTimestamp=timestamp(timedelta(minutes=10)))]
     snap.deployments = [make_deployment("web", available=0)]
     result = run(checks.check_workloads, snap, WARN)
     assert [finding.message for finding in result.findings] == [
-        "container in CrashLoopBackOff", "pod Pending for 10m0s", "0 of 2 replicas available"
+        "is in CrashLoopBackOff", "is Pending for 10m0s", "has 0 of 2 replicas available"
     ]
+
+
+CRASHING = {"name": "app", "state": {"waiting": {"reason": "CrashLoopBackOff"}}}
+
+
+def crashing_pod(name, labels=None, owners=None) -> dict:
+    pod = make_pod(name, labels, owners, creationTimestamp=timestamp(timedelta()))
+    pod["status"]["containerStatuses"] = [CRASHING]
+    return pod
+
+
+def test_crashing_pods_are_grouped_by_deployment():
+    snap = make_snapshot(
+        deployments=[make_deployment("web", replicas=20, available=0)],
+        pods=[crashing_pod(f"web-1-{number}", APP, REPLICA_SET) for number in range(20)],
+    )
+    result = run(checks.check_workloads, snap, WARN)
+    assert [(finding.resource, finding.message, finding.fix) for finding in result.findings] == [(
+        "Deployment app/web", "has 0 of 20 replicas available, CrashLoopBackOff",
+        "kubectl logs -n app deploy/web --previous",
+    )]
+
+    # Some replicas are available: the command names a pod that crashes, and its container.
+    snap.deployments[0]["status"]["availableReplicas"] = 5
+    snap.pods[0]["status"]["containerStatuses"] = [{"name": "proxy", "state": {"running": {}}}, CRASHING]
+    result = run(checks.check_workloads, snap, WARN)
+    assert [(finding.resource, finding.message, finding.fix) for finding in result.findings] == [(
+        "Deployment app/web", "has 20 pods in CrashLoopBackOff", "kubectl logs -n app web-1-0 --previous -c app",
+    )]
+
+
+def test_problems_are_grouped_separately():
+    old = {"creationTimestamp": timestamp(timedelta(hours=1))}
+    snap = make_snapshot(deployments=[make_deployment("web", available=1)], pods=[
+        crashing_pod("web-1-a", APP, REPLICA_SET),
+        make_pod("web-1-b", APP, REPLICA_SET, "Pending", **old),
+        make_pod("web-1-c", APP, REPLICA_SET, "Pending", creationTimestamp=timestamp(timedelta(minutes=10))),
+        make_pod("web-1-d", APP, REPLICA_SET, deletionTimestamp=timestamp(timedelta(hours=2)), **old),
+        crashing_pod("bare-1"),
+        crashing_pod("bare-2"),
+    ])
+    result = run(checks.check_workloads, snap, WARN)
+    assert [(finding.resource, finding.message) for finding in result.findings] == [
+        ("Pod app/bare-1", "is in CrashLoopBackOff"),
+        ("Pod app/bare-2", "is in CrashLoopBackOff"),
+        ("Deployment app/web", "has 1 pod in CrashLoopBackOff"),
+        ("Deployment app/web", "has 2 pods, the oldest Pending for 1h0m0s"),
+        ("Deployment app/web", "has 1 pod Terminating for 2h0m0s"),
+    ]
+
+
+def test_pod_workload():
+    def owner(kind, name):
+        return [{"kind": kind, "name": name, "controller": True}]
+
+    snap = make_snapshot(deployments=[make_deployment("all", labels=APP), make_deployment("web")])
+    cases = [
+        (make_pod("x", APP, owner("ReplicaSet", "web-1")), ("Deployment", "web")),  # both match, the name decides
+        (make_pod("x", APP, owner("ReplicaSet", "other-1")), ("Deployment", "all")),
+        (make_pod("x", {"app": "rollout"}, owner("ReplicaSet", "rollout-1")), ("ReplicaSet", "rollout-1")),
+        (make_pod("x", APP, owner("StatefulSet", "db")), ("StatefulSet", "db")),
+        (make_pod("x", APP, [{"kind": "Custom", "name": "not-a-controller"}]), ("Pod", "x")),
+        (make_pod("x", APP), ("Pod", "x")),
+    ]
+    for pod, (kind, name) in cases:
+        assert checks.pod_workload(snap, pod) == (kind, "app", name)
+    pod = make_pod("x", APP, REPLICA_SET)
+    pod["metadata"]["namespace"] = "other"
+    assert checks.pod_workload(snap, pod) == ("ReplicaSet", "other", "web-1")
 
 
 # --- Drain blockers ---
@@ -312,12 +388,12 @@ def test_workloads():
 
 def test_blocking_pdb():
     snap = make_snapshot(pdbs=[make_pdb("cache", "redis", 1, {"app": "redis"})])
-    assert run(checks.check_drain, snap, OK).summary == "1 PDB, all allow disruptions"
+    assert run(checks.check_drain, snap, OK).summary == "1 PDB, none blocks a drain"
 
     snap.pdbs = [make_pdb("cache", "redis", 0, {"app": "redis"})]
     result = run(checks.check_drain, snap, BLOCK)
     assert resources(result) == ["PodDisruptionBudget cache/redis"]
-    assert result.findings[0].message == "maxUnavailable=0 with 1 healthy of 1 expected pods allows 0 disruptions"
+    assert result.findings[0].message == "allows 0 disruptions"
 
 
 def test_overlapping_pdbs():
@@ -326,24 +402,80 @@ def test_overlapping_pdbs():
         pods=[make_pod("web-x", APP, REPLICA_SET)],
     )
     result = run(checks.check_drain, snap, BLOCK)
-    assert [finding.message for finding in result.findings] == [
-        "covered by 2 PodDisruptionBudgets (a, b); the eviction API refuses to evict it"
-    ]
+    assert result.findings[0].message == "is covered by 2 PDBs (1 pod)"
+    assert result.findings[0].details == ["PDBs: a, b"]
 
     # One finding per set of PDBs.
     snap.pods += [make_pod("web-y", APP, REPLICA_SET), make_pod("web-z", APP, REPLICA_SET)]
     result = run(checks.check_drain, snap, BLOCK)
-    assert resources(result) == ["Pod app/web-x"]
-    assert result.findings[0].message == (
-        "this and 2 other pods are covered by 2 PodDisruptionBudgets (a, b); the eviction API refuses to evict them"
-    )
+    assert resources(result) == ["ReplicaSet app/web-1"]
+    assert result.findings[0].message == "is covered by 2 PDBs (3 pods)"
+    snap.deployments = [make_deployment("web")]
+    assert resources(run(checks.check_drain, snap, BLOCK)) == ["Deployment app/web"]
+
+    # Pods of several workloads: the first pod is shown.
+    result = run(checks.check_drain, make_snapshot(pdbs=snap.pdbs, pods=[*snap.pods, make_pod("bare", APP)]), BLOCK)
+    overlap = result.findings[0]
+    assert (overlap.resource, overlap.message) == ("Pod app/web-x", "and 3 other pods are covered by 2 PDBs")
 
     # The healthy count of an overlapping PDB can be out of date: only the overlap is
     # reported, unless the PDB never allows disruptions.
     snap.pdbs[0] = make_pdb("app", "a", 0, APP, healthy=0, expected=2, minAvailable=1)
-    assert resources(run(checks.check_drain, snap, BLOCK)) == ["Pod app/web-x"]
+    assert resources(run(checks.check_drain, snap, BLOCK)) == ["Deployment app/web"]
     snap.pdbs[0] = make_pdb("app", "a", 0, APP, healthy=0, expected=2, maxUnavailable=0)
     assert len(run(checks.check_drain, snap, BLOCK).findings) == 2
+
+
+def test_drain_blockers_without_deployments():
+    snap = make_snapshot(
+        pdbs=[make_pdb("app", "a", 1, APP), make_pdb("app", "b", 1, APP)],
+        pods=[make_pod("web-x", APP, REPLICA_SET)],
+        errors={"deployments": ValueError("denied"), "statefulsets": ValueError("denied")},
+    )
+    results = {result.check: result for result in checks.run_checks(snap)}
+    assert resources(results["Drain blockers"]) == ["ReplicaSet app/web-1"]
+    assert results["Workload health"].status == NOT_CHECKED
+
+    snap.pdbs = []
+    result = run(checks.check_drain, snap, OK)
+    assert result.summary == "no PodDisruptionBudgets; tolerations not checked"
+
+
+@pytest.mark.parametrize(("policy", "healthy", "status"), [
+    ("AlwaysAllow", 0, OK),
+    ("AlwaysAllow", 1, BLOCK),
+    ("IfHealthyBudget", 0, BLOCK),
+    ("IfHealthyBudget", 1, BLOCK),
+    (None, 0, BLOCK),
+    (None, 1, BLOCK),
+])
+def test_unhealthy_pod_eviction_policy(policy, healthy, status):
+    pdb = make_pdb("app", "web", 0, APP, healthy=healthy, expected=2)
+    if policy:
+        pdb["spec"]["unhealthyPodEvictionPolicy"] = policy
+    snap = make_snapshot(pdbs=[pdb])
+    run(checks.check_drain, snap, status)
+    assert checks.blocked_by_pdb(snap, "app", APP) is (status == BLOCK)  # used by the downtime list
+
+
+@pytest.mark.parametrize(("toleration", "status"), [
+    ({"operator": "Exists"}, WARN),
+    ({"operator": "Exists", "effect": ""}, WARN),
+    ({"operator": "Exists", "effect": "NoSchedule"}, WARN),
+    ({"operator": "Exists", "effect": "NoExecute"}, OK),
+    ({"operator": "Exists", "effect": "PreferNoSchedule"}, OK),
+    ({"operator": "Exists", "key": "dedicated"}, OK),
+    ({"operator": "Equal", "key": "dedicated", "value": "web"}, OK),
+])
+def test_tolerating_all_taints(toleration, status):
+    spec = {"tolerations": [toleration]}
+    expected = [] if status == OK else ["StatefulSet app/db", "Deployment app/web"]
+    snap = make_snapshot(
+        deployments=[make_deployment("web", spec)], stateful_sets=[make_deployment("db", spec)],
+        # DaemonSets are not read; their pods are not reported either.
+        pods=[make_pod("agent", owners=[{"kind": "DaemonSet", "name": "agent", "controller": True}]) | {"spec": spec}],
+    )
+    assert resources(run(checks.check_drain, snap, status)) == expected
 
 
 def test_drain_with_auto_mode():
@@ -397,17 +529,16 @@ def test_selector_matches(selector, labels, expected):
 
 
 @pytest.mark.parametrize(("spec", "healthy", "expected", "fix"), [
-    ({"maxUnavailable": 0}, 3, 3, "Set maxUnavailable to 1 or more. Adding replicas does not help while it is 0."),
+    ({"maxUnavailable": 0}, 3, 3, "Set maxUnavailable to 1 or more. Adding replicas does not help."),
     ({"maxUnavailable": "0%"}, 1, 1,
-     "Set maxUnavailable to 1 or more. Adding replicas does not help while it is 0%. "
-     "With 1 replica, the application is unavailable while its pod moves."),
+     "Set maxUnavailable to 1 or more. Adding replicas does not help. "
+     "With 1 replica, the app is down while its pod moves."),
     ({"minAvailable": "100%"}, 3, 3,
-     "Lower minAvailable, or use maxUnavailable: 1 instead. Adding replicas does not help while it is 100%."),
+     "Lower minAvailable from 100%, or use maxUnavailable: 1. Adding replicas does not help."),
     ({"minAvailable": 1}, 1, 1,
-     "Lower minAvailable, or add replicas so that more pods run than it requires. "
-     "With 1 replica, the application is unavailable while its pod moves."),
+     "Lower minAvailable (now 1), or add replicas. With 1 replica, the app is down while its pod moves."),
     ({"minAvailable": 2}, 2, 3,
-     "Fix the pods that are not healthy first. If the PDB still allows 0 disruptions, relax it or add replicas."),
+     "Fix the unhealthy pods first. If it still allows 0 disruptions, relax the PDB or add replicas."),
 ])
 def test_pdb_fix(spec, healthy, expected, fix):
     assert checks.pdb_fix(make_pdb("app", "web", 0, APP, healthy, expected, **spec)) == fix
@@ -430,9 +561,8 @@ def test_webhooks_without_endpoints():
     validating, mutating = make_webhooks(ready=0)
     result = run(checks.check_webhooks, make_snapshot(webhooks=[validating]), WARN)
     assert resources(result) == [f"{VALIDATING} policy"]
-    assert result.findings[0].message == (
-        "fail-closed validating webhook validate.example.com, service policy/webhook has no ready endpoints"
-    )
+    assert result.findings[0].message == "rejects every request it matches, its service has no ready endpoints"
+    assert result.findings[0].details == ["webhook validate.example.com, service policy/webhook"]
     result = run(checks.check_webhooks, make_snapshot(webhooks=[mutating]), WARN)
     assert resources(result) == [f"{MUTATING} inject"]
     result = run(checks.check_webhooks, make_snapshot(webhooks=[validating, mutating]), WARN)
@@ -462,8 +592,8 @@ def test_managed_addons():
 
 
 @pytest.mark.parametrize(("tag", "message"), [
-    ("v1.10.1-eksbuild.1", "version is not listed as compatible with Kubernetes 1.30"),
-    ("latest", "cannot parse version from image tag"),
+    ("v1.10.1-eksbuild.1", "is not listed as compatible with 1.30"),
+    ("latest", "has an image tag that is not a version"),
 ])
 def test_self_managed_addons(tag, message):
     snap = make_snapshot(self_managed_addons=[
@@ -494,7 +624,21 @@ def test_amis():
     snap.node_groups.append(NodeGroup("al2", "AL2_x86_64", target_release_missing=True))
     result = run(checks.check_amis, snap, WARN)
     assert resources(result) == ["Node group al2"]
-    assert result.findings[0].message == "no AL2_x86_64 release published for Kubernetes 1.30"
+    assert result.findings[0].message == "has no AL2_x86_64 release for 1.30"
+
+
+def test_al2_node_groups():
+    snap = make_snapshot(target="1.33", node_groups=[
+        NodeGroup("al2", "AL2_x86_64", target_release_missing=True),
+        NodeGroup("al2-gpu", "AL2_x86_64_GPU"),
+        NodeGroup("al2023", "AL2023_x86_64_STANDARD", target_release_missing=True),
+    ])
+    result = run(checks.check_amis, snap, BLOCK)
+    assert [(finding.level, finding.name) for finding in result.findings] == [
+        (BLOCK, "al2"), (BLOCK, "al2-gpu"), (WARN, "al2023")
+    ]
+    snap.target = "1.32"
+    assert {finding.level for finding in run(checks.check_amis, snap, WARN).findings} == {WARN}
 
 
 # --- Karpenter ---
@@ -506,7 +650,7 @@ def test_karpenter_version():
 
     snap.karpenter = Karpenter("kube-system", "karpenter", "0.36.2")
     result = run(checks.check_karpenter, snap, BLOCK)
-    assert result.findings[0].message == "Karpenter v0.36.2; Kubernetes 1.30 requires Karpenter 0.37.0 or newer"
+    assert result.findings[0].message == "runs v0.36.2, but 1.30 needs Karpenter 0.37.0 or newer"
 
     snap.karpenter.tag = "1.0.5"
     assert run(checks.check_karpenter, snap, OK).summary == "v1.0.5, compatible with 1.30"
@@ -551,8 +695,8 @@ def test_node_pool_limits():
     snap = make_snapshot(karpenter=Karpenter("kube-system", "karpenter", "1.0.5", node_pools=pools))
     result = run(checks.check_karpenter, snap, WARN)
     assert [(finding.resource, finding.message) for finding in result.findings] == [
-        ("NodePool full", "cpu in use 950 of limit 1000 (95%); drift replacement may stall"),
-        ("NodePool units", "cpu in use 1900m of limit 2 (95%); drift replacement may stall"),
+        ("NodePool full", "uses 950 of its cpu limit of 1000 (95%)"),
+        ("NodePool units", "uses 1900m of its cpu limit of 2 (95%)"),
     ]
 
 
@@ -578,14 +722,14 @@ def test_node_group_subnets():
 
     snap.subnets["subnet-e"].free = 0
     assert run(checks.check_subnets, snap, WARN).findings[0].message == (
-        "rolling update can start up to 6 nodes × 30 IPs = 180; the subnets of ng1 have 160 free"
+        "needs ~180 free IPs for a rolling update, has 160"
     )
 
     snap = subnet_snapshot()
     snap.node_groups[0].desired_size, snap.node_groups[0].max_unavailable_percentage = 30, 33  # 9.9, rounded up
-    assert run(checks.check_subnets, snap, WARN).findings[0].message == (
-        "rolling update can start up to 10 nodes × 30 IPs = 300; the subnets of ng1 have 212 free"
-    )
+    assert run(checks.check_subnets, snap, WARN).findings[0].details == [
+        "up to 10 new nodes × 30 IPs"
+    ]
 
     snap = subnet_snapshot()
     snap.nodes = []

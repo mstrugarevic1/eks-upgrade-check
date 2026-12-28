@@ -58,7 +58,12 @@ It checks version support, cluster and node group status, EKS Upgrade Insights, 
 
 [docs/checks.md](docs/checks.md) lists what each check reports as a blocker or a warning.
 
-In the report, `?` means the data could not be read and the reason is on the same line. `–` means the feature is not used.
+Icons in the report:
+
+- `[✗]` at least one blocker
+- `[!]` a warning, or `Not checked` with the reason when the data could not be read
+- `[✓]` passed
+- `[–]` the feature is not used
 
 ## Permissions
 
@@ -74,6 +79,7 @@ aws eks create-access-entry --cluster-name <cluster> --principal-arn <role-arn> 
 ## Limits
 
 - EKS refreshes Upgrade Insights once a day. To refresh them before a scan, run `aws eks start-insights-refresh --cluster-name <name>`.
+- Deprecated APIs come from Upgrade Insights, which sees API calls made to the cluster. The tool does not scan manifests in Git or Helm charts (use [Pluto](https://github.com/FairwindsOps/pluto) for that) and does not detect deprecated CRD versions.
 - The Karpenter compatibility matrix is maintained by hand and covers Kubernetes versions up to 1.37.
 - EKS Auto Mode NodePool limits are not checked.
 - It does not run inside a pod; it needs a kubeconfig context.
@@ -86,3 +92,7 @@ pip install -e ".[dev]"
 pytest
 ruff check .
 ```
+
+## License
+
+[MIT](LICENSE)
