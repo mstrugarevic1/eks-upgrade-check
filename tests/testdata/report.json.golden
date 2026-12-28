@@ -197,65 +197,6 @@
       "details": []
     }
   ],
-  "steps": [
-    {
-      "title": "Fix the 2 blockers"
-    },
-    {
-      "title": "Upgrade the control plane to 1.35",
-      "items": [
-        {
-          "command": "aws eks update-cluster-version --region eu-west-1 --name prod --kubernetes-version 1.35"
-        }
-      ]
-    },
-    {
-      "title": "Update the managed add-ons",
-      "items": [
-        {
-          "name": "vpc-cni",
-          "from": "v1.19.2-eksbuild.1",
-          "to": "v1.20.1-eksbuild.1",
-          "command": "aws eks update-addon --region eu-west-1 --cluster-name prod --addon-name vpc-cni --addon-version v1.20.1-eksbuild.1"
-        },
-        {
-          "name": "kube-proxy",
-          "from": "v1.34.1-eksbuild.2",
-          "to": "v1.35.0-eksbuild.1",
-          "command": "aws eks update-addon --region eu-west-1 --cluster-name prod --addon-name kube-proxy --addon-version v1.35.0-eksbuild.1"
-        }
-      ],
-      "notes": [
-        "Self-managed coredns: set the image tag to v1.12.4-eksbuild.1 yourself."
-      ]
-    },
-    {
-      "title": "Update the managed node groups",
-      "items": [
-        {
-          "name": "ng-default",
-          "from": "1.34.2-20261101",
-          "to": "1.35.0-20261205",
-          "command": "aws eks update-nodegroup-version --region eu-west-1 --cluster-name prod --nodegroup-name ng-default --kubernetes-version 1.35 --release-version 1.35.0-20261205"
-        }
-      ],
-      "notes": [
-        "Pinned to ng-default (fine for this in-place update; change them before moving to a new node group): batch/report-worker, shop/api"
-      ]
-    },
-    {
-      "title": "Karpenter nodes are replaced by drift after step 2 (EC2NodeClass default uses al2023@latest)"
-    },
-    {
-      "title": "Replace the 2 self-managed nodes yourself (new AMI in their launch template)"
-    }
-  ],
-  "downtime": [
-    {
-      "resource": "Deployment shop/admin-ui",
-      "reason": "1 replica"
-    }
-  ],
   "result": "NOT_READY",
   "exit_code": 2
 }

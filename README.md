@@ -6,15 +6,15 @@
 
 A read-only CLI that checks whether an EKS cluster is ready for a Kubernetes minor version upgrade.
 
-It looks for things that stall an upgrade, such as a PodDisruptionBudget that blocks a node drain, a subnet without enough free IPs, or a Karpenter version that does not support the target. The report lists the problems with fixes, the upgrade steps with the `aws eks` commands, and the single-replica workloads that go down while nodes rotate.
+It looks for things that stall an upgrade, such as a PodDisruptionBudget that blocks a node drain, a subnet without enough free IPs, or a Karpenter version that does not support the target. The report lists the problems it finds, with a fix for each.
 
-It prints the commands but never runs them, and changes nothing in the cluster or AWS.
+It is read-only and changes nothing in the cluster or AWS.
 
 It works only with Amazon EKS and stops with an error on other clusters (see [Limits](#limits)).
 
 ![Sample report](docs/screenshot.png)
 
-The screenshot shows sample data. This is a personal project.
+The screenshot shows sample data in the layout of an earlier version. This is a personal project.
 
 ## Tested on
 
@@ -22,7 +22,7 @@ The screenshot shows sample data. This is a personal project.
 - Up to version 1.4.1: local kind clusters with Kubernetes 1.35 and 1.36, Kubernetes checks only, with the permissions from `deploy/clusterrole.yaml`. A node drain confirmed the PodDisruptionBudget and toleration findings, and a pod with a mounted `gitRepo` volume did not start. Since 1.5.0 the tool refuses clusters that are not Amazon EKS.
 - An earlier version: an EKS 1.35 test cluster in `eu-west-1` with two managed AL2023 nodes, scanned for 1.36. Test workloads with a blocking PodDisruptionBudget, overlapping PodDisruptionBudgets, a pinned Deployment, a crashing Deployment, a pod without a controller and a webhook without endpoints were all reported.
 
-Karpenter, Fargate, self-managed nodes and EKS Hybrid Nodes were not tested on a real EKS cluster, version 1.5.0 was not run on one, and the printed upgrade commands were not run.
+Karpenter, Fargate, self-managed nodes and EKS Hybrid Nodes were not tested on a real EKS cluster, and versions 1.5.0 and 1.6.0 were not run on one.
 
 ## Install
 

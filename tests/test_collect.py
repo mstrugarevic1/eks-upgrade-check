@@ -31,6 +31,7 @@ from eks_upgrade_check.collect import (
     KubeContext,
     NodeGroup,
     ScanError,
+    SelfManagedAddon,
     Snapshot,
 )
 
@@ -398,21 +399,18 @@ def test_addons(kube, clients, snap):
         eks.add_response("describe_addon", {
             "addon": {"addonName": "vpc-cni", "addonVersion": "v1.15.0-eksbuild.1", "status": "ACTIVE"}
         })
-        arguments = {"addonName": "vpc-cni", "kubernetesVersion": "1.30"}
-        page = addon_versions(default, default, "v1.19.1-eksbuild.2")
+        arguments = {"addonName": "coredns", "kubernetesVersion": "1.30"}
+        page = addon_versions(default, default)
         eks.add_response("describe_addon_versions", {**page, "nextToken": "two"}, arguments)
         page = addon_versions(default, "v1.15.0-eksbuild.1")
         eks.add_response("describe_addon_versions", page, {**arguments, "nextToken": "two"})
-        eks.add_response("describe_addon_versions", addon_versions(default, default))  # coredns
         collect.collect_addons(snap, clients)
         eks.assert_no_pending_responses()
     addon = snap.addons[0]
-    assert (addon.name, addon.version, addon.default, addon.latest, addon.configured) == (
-        "vpc-cni", "v1.15.0-eksbuild.1", default, "v1.19.1-eksbuild.2", False
-    )
+    assert (addon.name, addon.version, addon.status) == ("vpc-cni", "v1.15.0-eksbuild.1", "ACTIVE")
     # kube-proxy does not exist (404), and vpc-cni is managed.
-    assert [(item.name, item.tag, item.default) for item in snap.self_managed_addons] == [
-        ("coredns", "v1.11.1-eksbuild.4", default)
+    assert snap.self_managed_addons == [
+        SelfManagedAddon("coredns", "v1.11.1-eksbuild.4", [default, "v1.15.0-eksbuild.1"], default)
     ]
 
 
@@ -456,7 +454,6 @@ def test_ami_releases(clients, snap):
         ssm.add_client_error("get_parameter", "ParameterNotFound")
         collect.collect_amis(snap, clients)
         ssm.assert_no_pending_responses()
-    assert [group.target_release for group in snap.node_groups] == ["1.30.8-20261205", "1.30.0-abc123", "", ""]
     assert [group.target_release_missing for group in snap.node_groups] == [False, False, True, False]
 
 
@@ -533,10 +530,6 @@ def test_versions_are_compared_as_numbers():
     assert collect.parse_version("1.9") == collect.parse_version("v1.9.0-rc.1")
     assert collect.parse_version("latest") is None
     assert collect.parse_version("20260101") is None
-    assert collect.newest_version(["v1.9.0-eksbuild.1", "v1.10.0-eksbuild.9", "v1.10.0-eksbuild.10", "bad"]) == (
-        "v1.10.0-eksbuild.10"
-    )
-    assert collect.newest_version([]) == ""
 
 
 @pytest.mark.parametrize(("kube_cluster", "expected"), [
