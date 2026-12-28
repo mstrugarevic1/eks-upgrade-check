@@ -2,6 +2,12 @@
 
 BLOCK means it will break the upgrade or the node rotation. WARN means look at it before the upgrade.
 
+Icons in the report:
+- `[✗]` at least one blocker
+- `[!]` a warning, or `Not checked` with the reason when the data could not be read
+- `[✓]` passed
+- `[–]` the feature is not used
+
 Checks marked (AWS) need AWS access. Without it they are reported as not checked and the rest still run. Checks that could not run for the same reason are listed together.
 
 ## Before the checks
@@ -12,6 +18,8 @@ The scan stops with an error when:
 - the kubeconfig points to a tunnel or a proxy, and the ACTIVE EKS cluster has another Kubernetes minor version
 - the EKS cluster does not exist in the account and region
 - `--cluster` or `--region` names another cluster than the kubeconfig, and `eks:DescribeCluster` fails
+
+A failed scan or invalid input prints one `error:` line on stderr and no report. `--timeout` (default `5m`) limits the whole scan. `-v` also logs the full errors.
 
 Docs: [cluster endpoint](https://docs.aws.amazon.com/eks/latest/userguide/cluster-endpoint.html)
 
@@ -138,3 +146,23 @@ ENI quota (AWS)
 - WARN: network interfaces in the region at 80% of the quota or more
 
 Docs: [request a quota increase](https://docs.aws.amazon.com/servicequotas/latest/userguide/request-quota-increase.html)
+
+## Permissions
+
+The Kubernetes role in [clusterrole.yaml](../deploy/clusterrole.yaml) has get and list only, and no access to Secrets. The AWS actions are in [iam-policy.json](../deploy/iam-policy.json). For CI, map the CI role to the group in the role file:
+
+```bash
+kubectl apply -f deploy/clusterrole.yaml
+aws eks create-access-entry --cluster-name <cluster> --principal-arn <role-arn> --kubernetes-groups eks-upgrade-check
+```
+
+Credentials from `aws login` need one more package, otherwise the AWS checks are not run: `pipx inject eks-upgrade-check 'botocore[crt]'`
+
+## Other limits
+
+- EKS refreshes Upgrade Insights once a day. To refresh them before a scan, run `aws eks start-insights-refresh --cluster-name <name>`.
+- Upgrade Insights finds deprecated APIs from the API calls made to the cluster.
+- EKS Auto Mode NodePool limits are not checked.
+- EKS Anywhere and EKS Distro clusters can report a version in the same format as Amazon EKS, and are then not refused.
+- It does not run inside a pod; it needs a kubeconfig context.
+- It runs on macOS and Linux, not on Windows.
