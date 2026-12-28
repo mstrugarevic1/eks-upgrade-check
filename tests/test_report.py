@@ -316,6 +316,15 @@ def test_wrapped_command_can_be_copied():
     assert report.wrap_text("aws eks list-clusters", 2, True) == ["  \033[36maws eks list-clusters\033[0m"]
 
 
+def test_steps_note_only_with_commands():
+    note = "The commands are for reference, this tool does not run them."
+    assert report.render_terminal(build(make_snapshot())).count(note) == 1
+    without_aws = make_snapshot(cluster_name="", region="", nodes=[make_node("self")])
+    text = report.render_terminal(build(without_aws))
+    assert "UPGRADE STEPS" in text and note not in text
+    assert note not in report.render_json(report.build_report(make_snapshot(), []))
+
+
 def test_rollback_text():
     def rollback(snap):
         return report.rollback_text(report.build_report(snap, []))
