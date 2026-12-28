@@ -79,6 +79,11 @@
       "summary": "5 of 5 passing for 1.35"
     },
     {
+      "name": "Changes in 1.35",
+      "status": "OK",
+      "summary": "no affected nodes or workloads found"
+    },
+    {
       "name": "Node health",
       "status": "OK",
       "summary": "8 nodes, all Ready and schedulable"

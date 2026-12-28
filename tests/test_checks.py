@@ -106,7 +106,7 @@ def test_failed_sources_are_not_checked():
     snap.errors["insights"] = AWSUnavailable("no valid AWS credentials (ExpiredTokenException)")
     results = {result.check: result for result in checks.run_checks(snap)}
 
-    assert len(results) == 14
+    assert len(results) == 15
     quota = results["ENI quota"]
     assert (quota.status, quota.summary) == (
         NOT_CHECKED, "not checked: AccessDeniedException (servicequotas:GetServiceQuota)"
@@ -238,6 +238,93 @@ def test_insights():
     run(checks.check_insights, snap, WARN)
 
 
+# --- Changes in the target version ---
+
+GIT_REPO = {"volumes": [{"name": "config", "emptyDir": {}}, {"name": "code", "gitRepo": {"repository": "x"}}]}
+INGRESS_NGINX = {"containers": [{"image": "registry.k8s.io/ingress-nginx/controller:v1.15.1@sha256:594c"}]}
+
+
+def runtime_node(name, version, labels=None) -> dict:
+    node = make_node(name, labels=labels)
+    node["status"]["nodeInfo"] = {"containerRuntimeVersion": version}
+    return node
+
+
+def affected_snapshot(target) -> Snapshot:
+    return make_snapshot(
+        target=target,
+        nodes=[runtime_node("a", "containerd://1.7.27")],
+        deployments=[make_deployment("git", GIT_REPO), make_deployment("ingress", INGRESS_NGINX)],
+    )
+
+
+def test_changes_run_only_the_rules_for_the_target():
+    assert run(checks.check_changes, affected_snapshot("1.34"), OK).summary == "no rules for 1.34"
+    result = run(checks.check_changes, affected_snapshot("1.35"), WARN)
+    assert resources(result) == ["Deployment app/ingress"]
+    for target in ("1.36", "1.37"):
+        result = run(checks.check_changes, affected_snapshot(target), BLOCK)
+        assert [(finding.level, finding.resource) for finding in result.findings] == [
+            (BLOCK, "Deployment app/git"), (WARN, "Self-managed nodes"), (WARN, "Deployment app/ingress")
+        ]
+    result = run(checks.check_changes, make_snapshot(target="1.36"), OK)
+    assert result.summary == "no affected nodes or workloads found"
+
+
+def test_changes_check_is_named_after_the_target():
+    names = [result.check for result in checks.run_checks(make_snapshot(target="1.36"))]
+    assert names[2:4] == ["Upgrade Insights", "Changes in 1.36"]
+
+
+def test_containerd_is_grouped_by_node_owner():
+    old = "containerd://1.7.27"
+    group, pool, compute = checks.NODEGROUP_LABEL, checks.NODEPOOL_LABEL, checks.COMPUTE_TYPE_LABEL
+    snap = make_snapshot(target="1.36", nodes=[
+        runtime_node("a", old, {group: "ng"}), runtime_node("b", old, {group: "ng"}),
+        runtime_node("c", "containerd://2.1.4", {group: "ng"}), runtime_node("d", old, {pool: "default"}),
+        runtime_node("e", old), runtime_node("f", "containerd://2.1.4"), make_node("no-info"),
+        runtime_node("auto", old, {pool: "general", compute: "auto"}), runtime_node("fg", old, {compute: "fargate"}),
+    ])
+    result = run(checks.check_changes, snap, WARN)
+    assert [f"{finding.resource} {finding.message}" for finding in result.findings] == [
+        "Self-managed nodes run containerd 1.x (1 node)",
+        "NodePool default runs containerd 1.x (1 node)",
+        "Node group ng runs containerd 1.x (2 nodes)",
+    ]
+
+
+def test_git_repo_is_grouped_by_workload():
+    def pod(name, kind, owner, phase="Running"):
+        owners = [{"kind": kind, "name": owner, "controller": True}]
+        return make_pod(name, APP, owners, phase) | {"spec": GIT_REPO}
+
+    snap = make_snapshot(
+        target="1.36",
+        deployments=[make_deployment("web", GIT_REPO), make_deployment("clean")],
+        stateful_sets=[make_deployment("db", GIT_REPO, replicas=0)],
+        pods=[
+            pod("web-1-a", "ReplicaSet", "web-1"), pod("web-1-b", "ReplicaSet", "web-1"),
+            pod("agent-a", "DaemonSet", "agent"), pod("agent-b", "DaemonSet", "agent"),
+            pod("job-a", "Job", "job", phase="Succeeded"), make_pod("bare") | {"spec": GIT_REPO},
+        ],
+    )
+    result = run(checks.check_changes, snap, BLOCK)
+    assert resources(result) == ["DaemonSet app/agent", "Pod app/bare", "StatefulSet app/db", "Deployment app/web"]
+
+
+@pytest.mark.parametrize(("image", "expected"), [
+    ("registry.k8s.io/ingress-nginx/controller:v1.15.1@sha256:594c", True),
+    ("registry.k8s.io/ingress-nginx/controller-chroot:v1.15.1", True),
+    ("mirror.example.com:5000/k8s/ingress-nginx/controller", True),
+    ("quay.io/kubernetes-ingress-controller/nginx-ingress-controller:0.33.0", True),
+    ("nginx/nginx-ingress:5.3.0", False),  # F5 NGINX
+    ("registry.k8s.io/ingress-nginx/kube-webhook-certgen:v1.6.9", False),
+    ("nginx:1.29", False),
+])
+def test_ingress_nginx_image(image, expected):
+    assert checks.runs_ingress_nginx({"containers": [{"image": "envoy:1"}, {"image": image}]}) is expected
+
+
 # --- Node health ---
 
 
@@ -323,6 +410,21 @@ def crashing_pod(name, labels=None, owners=None) -> dict:
     return pod
 
 
+@pytest.mark.parametrize(("state", "restarts", "phase", "expected"), [
+    ({"waiting": {"reason": "CrashLoopBackOff"}}, 3, "Running", "app"),
+    ({"terminated": {"reason": "Error", "exitCode": 1}}, 3, "Running", "app"),  # seen on Kubernetes 1.35
+    ({"terminated": {"reason": "Error", "exitCode": 1}}, 0, "Running", ""),
+    ({"terminated": {"reason": "Completed", "exitCode": 0}}, 1, "Running", ""),
+    ({"terminated": {"reason": "Error", "exitCode": 1}}, 3, "Failed", ""),  # a Job that gave up
+    ({"waiting": {"reason": "ContainerCreating"}}, 0, "Pending", ""),
+    ({"running": {}}, 5, "Running", ""),
+])
+def test_crash_looping(state, restarts, phase, expected):
+    pod = make_pod("web", phase=phase)
+    pod["status"]["containerStatuses"] = [{"name": "app", "state": state, "restartCount": restarts}]
+    assert checks.crash_looping(pod) == expected
+
+
 def test_crashing_pods_are_grouped_by_deployment():
     snap = make_snapshot(
         deployments=[make_deployment("web", replicas=20, available=0)],
@@ -341,6 +443,13 @@ def test_crashing_pods_are_grouped_by_deployment():
     assert [(finding.resource, finding.message, finding.fix) for finding in result.findings] == [(
         "Deployment app/web", "has 20 pods in CrashLoopBackOff", "kubectl logs -n app web-1-0 --previous -c app",
     )]
+
+
+def test_logs_command_of_a_terminated_container():
+    pod = crashing_pod("web-1-a", APP, REPLICA_SET)
+    pod["status"]["containerStatuses"] = [{"name": "app", "state": {"terminated": {"exitCode": 1}}, "restartCount": 3}]
+    result = run(checks.check_workloads, make_snapshot(pods=[pod]), WARN)
+    assert result.findings[0].fix == "kubectl logs -n app web-1-a"
 
 
 def test_problems_are_grouped_separately():

@@ -1,4 +1,4 @@
-"""The 14 readiness checks. Each check takes a Snapshot and returns a Result.
+"""The 15 readiness checks. Each check takes a Snapshot and returns a Result.
 
 Checks make no API calls and read the time only from Snapshot.scanned_at.
 """
@@ -51,6 +51,9 @@ DOCS_ADDONS = EKS_DOCS + "eks-add-ons.html"
 DOCS_AL2 = EKS_DOCS + "eks-ami-deprecation-faqs.html"
 DOCS_SUBNETS = EKS_DOCS + "network-reqs.html#network-requirements-subnets"
 DOCS_FARGATE = EKS_DOCS + "fargate-profile.html"
+DOCS_GIT_REPO = EKS_DOCS + "kubernetes-versions-standard.html#kubernetes-1-36"
+DOCS_CONTAINERD = "https://kubernetes.io/blog/2025/12/17/kubernetes-v1-35-release/"
+DOCS_INGRESS_NGINX = "https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/"
 DOCS_QUOTA = "https://docs.aws.amazon.com/servicequotas/latest/userguide/request-quota-increase.html"
 DOCS_KARPENTER = "https://karpenter.sh/docs/upgrading/compatibility/"
 DOCS_KARPENTER_AMI = "https://karpenter.sh/docs/concepts/nodeclasses/#specamiselectorterms"
@@ -63,6 +66,12 @@ NODEPOOL_LABEL = "karpenter.sh/nodepool"
 COMPUTE_TYPE_LABEL = "eks.amazonaws.com/compute-type"
 FARGATE_PROFILE_LABEL = "eks.amazonaws.com/fargate-profile"
 MIRROR_POD_ANNOTATION = "kubernetes.io/config.mirror"
+
+# The image of the ingress-nginx controller, also from a mirror. The controller of F5 NGINX
+# is a different project, its image is nginx/nginx-ingress.
+INGRESS_NGINX_IMAGE = re.compile(
+    r"(ingress-nginx[/-]controller(-chroot)?|nginx-ingress-controller)(:[^/@]*)?(@.*)?$"
+)
 
 SUPPORT_WARN_BEFORE = timedelta(days=90)
 MAX_DETAILS = 5
@@ -317,6 +326,96 @@ def insight_details(resources: list[str], deprecations: list[dict]) -> list[str]
             requests = stat.get("numberOfRequestsLast30Days", 0)
             details.append(f"  {stat.get('userAgent', '')}: {requests} requests in the last 30 days")
     return details
+
+
+# --- Changes in the target version ---
+
+
+def check_changes(snap: Snapshot) -> Result:
+    """Run the rules for changes that apply to the target version."""
+    target = parse_version(snap.target)
+    if target < parse_version("1.35"):
+        return Result(f"no rules for {snap.target}")
+    findings = ingress_nginx_findings(snap)
+    if target >= parse_version("1.36"):
+        findings += containerd_findings(snap)
+        findings += git_repo_findings(snap)
+    return Result("no affected nodes or workloads found", findings)
+
+
+def ingress_nginx_findings(snap: Snapshot) -> list[Finding]:
+    findings = []
+    for kind, namespace, name in workloads_with(snap, runs_ingress_nginx):
+        findings.append(Finding(
+            WARN, kind, name, "runs ingress-nginx, which is retired and gets no security fixes",
+            "It keeps working after the upgrade. Plan a move to Gateway API or another ingress controller.",
+            DOCS_INGRESS_NGINX, namespace=namespace,
+        ))
+    return findings
+
+
+def containerd_findings(snap: Snapshot) -> list[Finding]:
+    """Group the nodes with containerd 1.x by node group, NodePool or self-managed nodes.
+
+    It is a warning because the kubelet still starts with containerd 1.7, see "containerd v1.7" in
+    https://github.com/kubernetes/kubernetes/blob/master/CHANGELOG/CHANGELOG-1.37.md
+    AWS chooses the containerd version of Auto Mode and Fargate nodes, so they are left out.
+    """
+    groups = {}
+    for node in snap.nodes:
+        labels = labels_of(node)
+        runtime = node.get("status", {}).get("nodeInfo", {}).get("containerRuntimeVersion", "")
+        if not runtime.startswith("containerd://1.") or COMPUTE_TYPE_LABEL in labels:
+            continue
+        if NODEGROUP_LABEL in labels:
+            group = ("Node group", labels[NODEGROUP_LABEL])
+        elif NODEPOOL_LABEL in labels:
+            group = ("NodePool", labels[NODEPOOL_LABEL])
+        else:
+            group = ("Self-managed nodes", "")
+        groups[group] = groups.get(group, 0) + 1
+
+    findings = []
+    for (kind, name), count in groups.items():
+        verb = "runs" if name else "run"
+        findings.append(Finding(
+            WARN, kind, name, f"{verb} containerd 1.x ({plural(count, 'node')})",
+            "Move them to an AMI with containerd 2.x before the upgrade.",
+            DOCS_CONTAINERD,
+        ))
+    return findings
+
+
+def git_repo_findings(snap: Snapshot) -> list[Finding]:
+    findings = []
+    for kind, namespace, name in workloads_with(snap, uses_git_repo):
+        findings.append(Finding(
+            BLOCK, kind, name, f"uses a gitRepo volume, so it cannot start on {snap.target}",
+            "Clone the repository in an init container or with git-sync instead, before the upgrade.",
+            DOCS_GIT_REPO, namespace=namespace,
+        ))
+    return findings
+
+
+def workloads_with(snap: Snapshot, matches) -> list[tuple[str, str, str]]:
+    """Return kind, namespace and name of the workloads whose pod spec matches.
+
+    The pods add the workloads that are not read, such as DaemonSets. Finished pods are skipped.
+    """
+    found = [(item.kind, item.namespace, item.name) for item in workloads(snap) if matches(item.pod_spec)]
+    for pod in snap.pods:
+        finished = pod.get("status", {}).get("phase") in ("Succeeded", "Failed")
+        if not finished and matches(pod.get("spec", {})):
+            found.append(pod_workload(snap, pod))
+    return sorted(set(found))
+
+
+def runs_ingress_nginx(pod_spec: dict) -> bool:
+    return any(INGRESS_NGINX_IMAGE.search(item.get("image", "")) for item in pod_spec.get("containers") or [])
+
+
+def uses_git_repo(pod_spec: dict) -> bool:
+    return any("gitRepo" in volume for volume in pod_spec.get("volumes") or [])
 
 
 # --- Node health ---
@@ -691,9 +790,13 @@ def crash_finding(workload: tuple[str, str, str], pods: list[dict]) -> Finding:
 
 def logs_command(namespace: str, target: str, pod: dict) -> str:
     """Return the command for the logs of the crashed container; -c is needed when the pod has several."""
-    command = f"kubectl logs -n {namespace} {target} --previous"
-    if len(container_statuses(pod)) > 1:
-        command += f" -c {crash_looping(pod)}"
+    crashed, statuses = crash_looping(pod), container_statuses(pod)
+    command = f"kubectl logs -n {namespace} {target}"
+    # In the state "terminated" the last crash is the current log, and the previous one is already deleted.
+    if not any(item["name"] == crashed and item["state"].get("terminated") for item in statuses):
+        command += " --previous"
+    if len(statuses) > 1:
+        command += f" -c {crashed}"
     return command
 
 
@@ -758,10 +861,17 @@ def container_statuses(pod: dict) -> list[dict]:
 
 
 def crash_looping(pod: dict) -> str:
-    """Return the name of the first container in CrashLoopBackOff, or ""."""
+    """Return the name of the first container in CrashLoopBackOff, or "".
+
+    Newer kubelets can keep the state "terminated" while a container waits for its next restart.
+    """
+    if pod.get("status", {}).get("phase") in ("Succeeded", "Failed"):
+        return ""
     for container in container_statuses(pod):
-        waiting = container.get("state", {}).get("waiting") or {}
-        if waiting.get("reason") == "CrashLoopBackOff":
+        state = container.get("state", {})
+        waiting, terminated = state.get("waiting") or {}, state.get("terminated") or {}
+        crashed_again = terminated.get("exitCode", 0) != 0 and container.get("restartCount", 0) > 0
+        if waiting.get("reason") == "CrashLoopBackOff" or crashed_again:
             return container["name"]
     return ""
 
@@ -1130,6 +1240,7 @@ CHECKS = [
     ("Version and support", ["eks-versions"], check_version),
     ("EKS status", ["eks-cluster", "nodegroups"], check_status),
     ("Upgrade Insights", ["insights"], check_insights),
+    ("Changes in {target}", ["nodes", "pods", "deployments", "statefulsets"], check_changes),
     ("Node health", ["nodes"], check_nodes),
     ("Pinned workloads", ["deployments", "statefulsets"], check_pinning),
     ("Drain blockers", ["pdbs", "pods"], check_drain),
@@ -1154,7 +1265,7 @@ def run_checks(snap: Snapshot) -> list[Result]:
         else:
             result = check(snap)
             finish(result)
-        result.check = name
+        result.check = name.format(target=snap.target)
         results.append(result)
     return results
 
