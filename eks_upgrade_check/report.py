@@ -441,7 +441,9 @@ def finding_lines(finding: dict, color: bool) -> list[str]:
     icon, style = STATUS_ICONS[finding["level"]]
     problem = wrap_text(f"{finding['resource']} {finding['message']}", 6, color)
     lines = with_marker(paint(icon, style, color), problem, 4)
-    lines += [f"      {detail}" for detail in finding["details"]]
+    for detail in finding["details"]:
+        indent = " " * (6 + len(detail) - len(detail.lstrip()))
+        lines += [indent + line for line in wrap(detail.split() or [""], " ", WIDTH - len(indent))]
     if finding["fix"].strip():
         lines += with_marker("→", wrap_text(finding["fix"], 8, color), 6)
     return lines

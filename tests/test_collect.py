@@ -360,7 +360,12 @@ def test_insights_paging_and_details(clients, snap):
     }
     affected = [{"insightStatus": {"status": "PASSING"}, "kubernetesResourceUri": "/ok"}]
     affected += [{"insightStatus": {"status": "ERROR"}, "kubernetesResourceUri": f"/flow/{n}"} for n in range(5)]
-    affected.append({"insightStatus": {"status": "ERROR"}, "arn": "arn:x"})
+    arn = "arn:aws:eks:eu-west-1:123456789012:"
+    affected += [
+        {"insightStatus": {"status": "UNKNOWN", "reason": "it is DEGRADED"}, "arn": f"{arn}addon/prod/coredns/1a2b"},
+        {"insightStatus": {"status": "ERROR"}, "arn": f"{arn}nodegroup/prod/ng1/3c4d"},
+        {"insightStatus": {"status": "ERROR"}, "arn": f"{arn}cluster/prod"},
+    ]
     deprecation = {
         "usage": "/v1beta3/flowschemas", "replacedWith": "/v1/flowschemas",
         "clientStats": [{"userAgent": "helm/3.14", "numberOfRequestsLast30Days": 12}],
@@ -378,7 +383,10 @@ def test_insights_paging_and_details(clients, snap):
     assert [insight.status for insight in snap.insights] == ["PASSING", "ERROR"]
     failing = snap.insights[1]
     assert failing.recommendation == "do the thing"
-    assert failing.resources == ["/flow/0", "/flow/1", "/flow/2", "/flow/3", "/flow/4", "arn:x"]
+    assert failing.resources == [
+        "/flow/0", "/flow/1", "/flow/2", "/flow/3", "/flow/4",
+        "add-on coredns: it is DEGRADED", "node group ng1", "cluster prod",
+    ]
     assert failing.deprecations == [deprecation]
 
 

@@ -1076,9 +1076,19 @@ def collect_insights(snap: Snapshot, clients: Clients) -> None:
 def add_insight_details(insight: Insight, details: dict) -> None:
     insight.recommendation = details.get("recommendation", "")
     for resource in details.get("resources", []):
-        if resource.get("insightStatus", {}).get("status") != "PASSING":
-            insight.resources.append(resource.get("kubernetesResourceUri") or resource.get("arn", ""))
+        status = resource.get("insightStatus", {})
+        if status.get("status") != "PASSING":
+            name = resource.get("kubernetesResourceUri") or short_arn(resource.get("arn", ""))
+            insight.resources.append(f"{name}: {status['reason']}" if status.get("reason") else name)
     insight.deprecations = details.get("categorySpecificSummary", {}).get("deprecationDetails", [])
+
+
+def short_arn(arn: str) -> str:
+    """Shorten the ARN of an EKS resource: arn:aws:eks:<region>:<account>:addon/prod/coredns/<id> is "add-on coredns"."""
+    parts = arn.split(":", 5)[-1].split("/")
+    if len(parts) >= 3 and parts[0] in ("addon", "nodegroup"):
+        return f"{'add-on' if parts[0] == 'addon' else 'node group'} {parts[2]}"
+    return " ".join(parts)
 
 
 def collect_addons(snap: Snapshot, clients: Clients) -> None:

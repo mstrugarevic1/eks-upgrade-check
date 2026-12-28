@@ -4,13 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "eks-upgrade-check"
-version = "1.6.0"
+version = "1.6.1"
 description = "Read-only CLI that checks whether an EKS cluster is ready for a Kubernetes minor version upgrade"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
-dependencies = ["boto3>=1.36", "kubernetes>=31"]
+# boto3 1.44 is the first version that refreshes "aws login" credentials in the region of the login.
+dependencies = ["boto3[crt]>=1.44", "kubernetes>=31"]
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]

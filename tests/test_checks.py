@@ -190,9 +190,11 @@ def test_day_is_in_utc():
 
 
 def test_format_age():
-    assert checks.format_age(timedelta(hours=2)) == "2h0m0s"
-    assert checks.format_age(timedelta(minutes=9, seconds=31)) == "10m0s"
-    assert checks.format_age(timedelta(days=2, minutes=5)) == "48h5m0s"
+    assert checks.format_age(timedelta(hours=2)) == "2h"
+    assert checks.format_age(timedelta(minutes=9, seconds=31)) == "10m"
+    assert checks.format_age(timedelta(days=2, minutes=5)) == "48h5m"
+    assert checks.format_age(timedelta(hours=2, minutes=5)) == "2h5m"
+    assert checks.format_age(timedelta(minutes=59, seconds=40)) == "1h"
 
 
 # --- EKS status ---
@@ -228,12 +230,14 @@ def test_insights():
             resources=["r1", "r2", "r3", "r4", "r5", "r6", "r7"], deprecations=[deprecation],
         ),
         Insight("Kubelet skew", "WARNING", "skew"),
-        Insight("Addons", "UNKNOWN"),
+        Insight("Addons", "UNKNOWN", recommendation="upgrade it", resources=["add-on coredns: DEGRADED"]),
     ])
     result = run(checks.check_insights, snap, BLOCK)
     assert result.summary == "1 blocker, 2 warnings"
     findings = {finding.resource: finding for finding in result.findings}
     assert findings['Insight "Addons"'].message == "could not be evaluated by EKS"
+    assert findings['Insight "Addons"'].details == ["add-on coredns: DEGRADED"]
+    assert findings['Insight "Addons"'].fix == ""  # the problem is not confirmed
     blocker = findings['Insight "Deprecated APIs"']
     assert (blocker.level, blocker.fix) == (BLOCK, "do the thing")
     assert blocker.message == "has status ERROR: removed API in use"
@@ -269,9 +273,13 @@ def affected_snapshot(target) -> Snapshot:
 
 
 def test_changes_run_only_the_rules_for_the_target():
-    assert run(checks.check_changes, affected_snapshot("1.34"), OK).summary == "no rules for 1.34"
-    result = run(checks.check_changes, affected_snapshot("1.35"), WARN)
-    assert resources(result) == ["Deployment app/ingress"]
+    assert run(checks.check_changes, affected_snapshot("1.32"), OK).summary == "no rules for 1.32"
+    for target in ("1.33", "1.34"):
+        result = run(checks.check_changes, affected_snapshot(target), BLOCK)
+        assert resources(result) == ["Deployment app/git"]
+        assert result.findings[0].message == "uses a gitRepo volume, which is disabled since Kubernetes 1.33"
+    result = run(checks.check_changes, affected_snapshot("1.35"), BLOCK)
+    assert resources(result) == ["Deployment app/git", "Deployment app/ingress"]
     for target in ("1.36", "1.37"):
         result = run(checks.check_changes, affected_snapshot(target), BLOCK)
         assert [(finding.level, finding.resource) for finding in result.findings] == [
@@ -393,8 +401,8 @@ def test_stuck_terminating():
     )
     result = run(checks.check_workloads, snap, WARN)
     assert {finding.resource: (finding.message, finding.details) for finding in result.findings} == {
-        "Pod app/stuck": ("is Terminating for 2h0m0s", ["stuck, on node ip-1, finalizers: example.com/cleanup"]),
-        "Namespace old-app": ("is Terminating for 2h0m0s", [remaining]),
+        "Pod app/stuck": ("is Terminating for 2h", ["stuck, on node ip-1, finalizers: example.com/cleanup"]),
+        "Namespace old-app": ("is Terminating for 2h", [remaining]),
     }
 
 
@@ -408,7 +416,7 @@ def test_workloads():
     snap.deployments = [make_deployment("web", available=0)]
     result = run(checks.check_workloads, snap, WARN)
     assert [finding.message for finding in result.findings] == [
-        "is in CrashLoopBackOff", "is Pending for 10m0s", "has 0 of 2 replicas available"
+        "is in CrashLoopBackOff", "is Pending for 10m", "has 0 of 2 replicas available"
     ]
 
 
@@ -456,6 +464,25 @@ def test_crashing_pods_are_grouped_by_deployment():
     )]
 
 
+def test_pending_pods_of_an_unavailable_deployment_are_one_finding():
+    pods = [
+        make_pod(f"web-1-{age}", APP, REPLICA_SET, "Pending", creationTimestamp=timestamp(timedelta(minutes=age)))
+        for age in (6, 7)
+    ]
+    describe = "Check for missing CPU or memory, taints and unbound volumes: kubectl describe pod -n app web-1-"
+    crashing = crashing_pod("web-1-x", APP, REPLICA_SET)
+    for pods_seen, message, fix in [
+        (pods[:1], "1 pod Pending for 6m", describe + "6"),
+        (pods, "2 pods, the oldest Pending for 7m", describe + "7"),
+        ([crashing, pods[0]], "CrashLoopBackOff, 1 pod Pending for 6m", "kubectl logs -n app deploy/web --previous"),
+    ]:
+        snap = make_snapshot(deployments=[make_deployment("web", replicas=2, available=0)], pods=pods_seen)
+        result = run(checks.check_workloads, snap, WARN)
+        assert [(finding.resource, finding.message, finding.fix) for finding in result.findings] == [
+            ("Deployment app/web", f"has 0 of 2 replicas available, {message}", fix)
+        ]
+
+
 def test_logs_command_of_a_terminated_container():
     pod = crashing_pod("web-1-a", APP, REPLICA_SET)
     pod["status"]["containerStatuses"] = [{"name": "app", "state": {"terminated": {"exitCode": 1}}, "restartCount": 3}]
@@ -478,8 +505,8 @@ def test_problems_are_grouped_separately():
         ("Pod app/bare-1", "is in CrashLoopBackOff"),
         ("Pod app/bare-2", "is in CrashLoopBackOff"),
         ("Deployment app/web", "has 1 pod in CrashLoopBackOff"),
-        ("Deployment app/web", "has 2 pods, the oldest Pending for 1h0m0s"),
-        ("Deployment app/web", "has 1 pod Terminating for 2h0m0s"),
+        ("Deployment app/web", "has 2 pods, the oldest Pending for 1h"),
+        ("Deployment app/web", "has 1 pod Terminating for 2h"),
     ]
 
 
@@ -698,7 +725,13 @@ def test_webhooks_ok():
 
 def test_managed_addons():
     snap = make_snapshot(addons=[Addon("vpc-cni", "v1.15.0-eksbuild.1")])
-    assert run(checks.check_addons, snap, OK).summary == "1 managed, 0 self-managed, all compatible"
+    assert run(checks.check_addons, snap, OK).summary == "1 managed, all ACTIVE"
+    snap.self_managed_addons = [SelfManagedAddon("coredns", "v1.11.1", ["v1.11.1-eksbuild.4"])]
+    assert run(checks.check_addons, snap, OK).summary == "1 managed, all ACTIVE; 1 self-managed, compatible with 1.30"
+    snap.addons = []
+    assert run(checks.check_addons, snap, OK).summary == "1 self-managed, compatible with 1.30"
+    assert run(checks.check_addons, make_snapshot(), OK).summary == "no add-ons"
+    snap.addons = [Addon("vpc-cni", "v1.15.0-eksbuild.1")]
     snap.addons[0].status = "DEGRADED"
     run(checks.check_addons, snap, WARN)
 

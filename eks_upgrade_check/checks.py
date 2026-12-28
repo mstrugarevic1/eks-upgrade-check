@@ -48,7 +48,7 @@ DOCS_ADDONS = EKS_DOCS + "eks-add-ons.html"
 DOCS_AL2 = EKS_DOCS + "eks-ami-deprecation-faqs.html"
 DOCS_SUBNETS = EKS_DOCS + "network-reqs.html#network-requirements-subnets"
 DOCS_FARGATE = EKS_DOCS + "fargate-profile.html"
-DOCS_GIT_REPO = EKS_DOCS + "kubernetes-versions-standard.html#kubernetes-1-36"
+DOCS_GIT_REPO = K8S_DOCS + "concepts/storage/volumes/"
 DOCS_CONTAINERD = "https://kubernetes.io/blog/2025/12/17/kubernetes-v1-35-release/"
 DOCS_INGRESS_NGINX = "https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/"
 DOCS_QUOTA = "https://docs.aws.amazon.com/servicequotas/latest/userguide/request-quota-increase.html"
@@ -169,11 +169,12 @@ def age(snap: Snapshot, timestamp: str) -> timedelta:
 
 
 def format_age(duration: timedelta) -> str:
-    """Round to minutes and format like Go: 2h0m0s, 10m0s."""
+    """Round to minutes: 10m, 2h, 2h5m."""
     minutes = int(duration.total_seconds() / 60 + 0.5)
     if minutes < 60:
-        return f"{minutes}m0s"
-    return f"{minutes // 60}h{minutes % 60}m0s"
+        return f"{minutes}m"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h{minutes}m" if minutes else f"{hours}h"
 
 
 def workloads(snap: Snapshot) -> list[Workload]:
@@ -294,7 +295,10 @@ def check_insights(snap: Snapshot) -> Result:
             message += f": {insight.reason}"
         findings.append(Finding(
             BLOCK if insight.status == "ERROR" else WARN,
-            "Insight", f'"{insight.name}"', message, insight.recommendation, DOCS_INSIGHTS,
+            "Insight", f'"{insight.name}"', message,
+            # The recommendation assumes a problem, and UNKNOWN does not confirm one.
+            "" if insight.status == "UNKNOWN" else insight.recommendation,
+            DOCS_INSIGHTS,
             details=insight_details(insight.resources, insight.deprecations),
         ))
     passing = len(snap.insights) - len(findings)
@@ -319,12 +323,13 @@ def insight_details(resources: list[str], deprecations: list[dict]) -> list[str]
 def check_changes(snap: Snapshot) -> Result:
     """Run the rules for changes that apply to the target version."""
     target = parse_version(snap.target)
-    if target < parse_version("1.35"):
+    if target < parse_version("1.33"):
         return Result(f"no rules for {snap.target}")
-    findings = ingress_nginx_findings(snap)
+    findings = git_repo_findings(snap)
+    if target >= parse_version("1.35"):
+        findings += ingress_nginx_findings(snap)
     if target >= parse_version("1.36"):
         findings += containerd_findings(snap)
-        findings += git_repo_findings(snap)
     return Result("no affected nodes or workloads found", findings)
 
 
@@ -378,7 +383,7 @@ def git_repo_findings(snap: Snapshot) -> list[Finding]:
     findings = []
     for kind, namespace, name in workloads_with(snap, uses_git_repo):
         findings.append(Finding(
-            BLOCK, kind, name, f"uses a gitRepo volume, so it cannot start on {snap.target}",
+            BLOCK, kind, name, "uses a gitRepo volume, which is disabled since Kubernetes 1.33",
             "Clone the repository in an init container or with git-sync instead, before the upgrade.",
             DOCS_GIT_REPO, namespace=namespace,
         ))
@@ -731,18 +736,20 @@ def expression_matches(expression: dict, labels: dict[str, str]) -> bool:
 def check_workloads(snap: Snapshot) -> Result:
     """Find workloads that are already broken, with one finding per workload and problem."""
     crashing = group_by_workload(snap, [pod for pod in snap.pods if crash_looping(pod)])
+    waiting = group_by_workload(snap, [pod for pod in snap.pods if pending(snap, pod)])
     findings = []
     for deployment in snap.deployments:
         meta = deployment["metadata"]
         replicas = deployment["spec"].get("replicas", 0)
         if replicas == 0 or deployment.get("status", {}).get("availableReplicas", 0) > 0:
             continue
-        # The crashlooping pods explain the missing replicas, so both are one finding.
-        crashed_pods = crashing.pop(("Deployment", meta["namespace"], meta["name"]), [])
-        findings.append(unavailable_deployment(meta, replicas, crashed_pods))
+        # The crashlooping and pending pods explain the missing replicas, so all are one finding.
+        workload = ("Deployment", meta["namespace"], meta["name"])
+        crashed_pods, pending_pods = crashing.pop(workload, []), waiting.pop(workload, [])
+        findings.append(unavailable_deployment(snap, meta, replicas, crashed_pods, pending_pods))
     for workload, pods in crashing.items():
         findings.append(crash_finding(workload, pods))
-    for workload, pods in group_by_workload(snap, [pod for pod in snap.pods if pending(snap, pod)]).items():
+    for workload, pods in waiting.items():
         findings.append(pending_finding(snap, workload, pods))
     for workload, pods in group_by_workload(snap, [pod for pod in snap.pods if terminating(snap, pod)]).items():
         findings.append(terminating_finding(snap, workload, pods))
@@ -751,12 +758,19 @@ def check_workloads(snap: Snapshot) -> Result:
     return Result("no unavailable, crashlooping, pending or stuck workloads", findings)
 
 
-def unavailable_deployment(meta: dict, replicas: int, crashed_pods: list[dict]) -> Finding:
+def unavailable_deployment(
+    snap: Snapshot, meta: dict, replicas: int, crashed_pods: list[dict], pending_pods: list[dict]
+) -> Finding:
     namespace, name = meta["namespace"], meta["name"]
     message = f"has 0 of {replicas} replicas available"
     if crashed_pods:
         message += ", CrashLoopBackOff"
+    if pending_pods:
+        message += f", {pending_text(snap, pending_pods)}"
+    if crashed_pods:
         fix = logs_command(namespace, f"deploy/{name}", crashed_pods[0])
+    elif pending_pods:
+        fix = pending_fix(pending_pods)
     else:
         fix = f"Fix it, or scale it to 0 if it is not used: kubectl describe deployment -n {namespace} {name}"
     return Finding(WARN, "Deployment", name, message, fix, DOCS_DEBUG_PODS, namespace=namespace)
@@ -790,12 +804,26 @@ def pending(snap: Snapshot, pod: dict) -> bool:
 
 def pending_finding(snap: Snapshot, workload: tuple[str, str, str], pods: list[dict]) -> Finding:
     kind, namespace, name = workload
-    oldest = min(pods, key=lambda pod: pod["metadata"]["creationTimestamp"])["metadata"]
-    duration = format_age(age(snap, oldest["creationTimestamp"]))
-    return Finding(
-        WARN, kind, name, f"{stuck_text(kind, pods)} Pending for {duration}",
-        f"Check for missing CPU or memory, taints and unbound volumes: kubectl describe pod -n {namespace} {oldest['name']}",
-        DOCS_DEBUG_PODS, namespace=namespace,
+    text = pending_text(snap, pods)
+    message = f"is {text.removeprefix('1 pod ')}" if kind == "Pod" else f"has {text}"
+    return Finding(WARN, kind, name, message, pending_fix(pods), DOCS_DEBUG_PODS, namespace=namespace)
+
+
+def oldest_pod(pods: list[dict]) -> dict:
+    """Return the metadata of the pod that was created first."""
+    return min(pods, key=lambda pod: pod["metadata"]["creationTimestamp"])["metadata"]
+
+
+def pending_text(snap: Snapshot, pods: list[dict]) -> str:
+    count = "1 pod" if len(pods) == 1 else f"{len(pods)} pods, the oldest"
+    return f"{count} Pending for {format_age(age(snap, oldest_pod(pods)['creationTimestamp']))}"
+
+
+def pending_fix(pods: list[dict]) -> str:
+    oldest = oldest_pod(pods)
+    return (
+        "Check for missing CPU or memory, taints and unbound volumes: "
+        f"kubectl describe pod -n {oldest['namespace']} {oldest['name']}"
     )
 
 
@@ -912,7 +940,7 @@ def check_webhooks(snap: Snapshot) -> Result:
 
 
 def check_addons(snap: Snapshot) -> Result:
-    """Check managed add-on health and self-managed core add-on versions.
+    """Check managed add-on status and self-managed core add-on versions.
 
     Managed add-on compatibility is covered by Upgrade Insights.
     """
@@ -938,8 +966,12 @@ def check_addons(snap: Snapshot) -> Result:
         findings.append(Finding(
             WARN, "Self-managed add-on", f"{addon.name} {addon.tag}".strip(), message, fix, DOCS_ADDONS
         ))
-    summary = f"{len(snap.addons)} managed, {len(snap.self_managed_addons)} self-managed, all compatible"
-    return Result(summary, findings)
+    parts = []
+    if snap.addons:
+        parts.append(f"{len(snap.addons)} managed, all ACTIVE")
+    if snap.self_managed_addons:
+        parts.append(f"{len(snap.self_managed_addons)} self-managed, compatible with {snap.target}")
+    return Result("; ".join(parts) or "no add-ons", findings)
 
 
 def base_version(version: str) -> str:
