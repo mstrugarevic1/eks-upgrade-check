@@ -162,7 +162,7 @@ def no_aws_snapshot() -> Snapshot:
     snap = sample_snapshot()
     snap.aws_identity, snap.cluster, snap.versions, snap.latest = None, None, {}, ""
     snap.insights, snap.addons, snap.self_managed_addons, snap.node_groups, snap.subnets = [], [], [], [], {}
-    snap.aws_error = 'no valid AWS credentials (ExpiredTokenException); run "aws sso login" or set AWS_PROFILE'
+    snap.aws_error = "AWS credentials expired"
     snap.errors = {source: AWSUnavailable(snap.aws_error) for source in AWS_SOURCES}
     return snap
 
@@ -190,7 +190,7 @@ def test_json_without_aws():
     text = report.render_json(build(no_aws_snapshot()))
     cluster = json.loads(text)["cluster"]
     assert cluster["aws_identity"] is None
-    assert cluster["aws_error"].startswith("no valid AWS credentials")
+    assert cluster["aws_error"] == "AWS credentials expired"
     for key in ("support", "node_groups", "addons", "insights_refreshed_at"):
         assert cluster[key] is None
     assert "latest_version" not in cluster and "upgrade_policy" not in cluster
@@ -294,6 +294,40 @@ def test_checks_are_ordered_and_findings_are_below_them():
     assert "https://" not in text
 
 
+def test_checks_with_the_same_reason_are_grouped():
+    text = report.render_terminal(build(no_aws_snapshot()))
+    assert """
+[!] Not checked: AWS credentials expired
+    Version and support, EKS status, Upgrade Insights, Add-ons, Node AMIs,
+    Subnets, ENI quota, Fargate
+
+""" in text
+    assert text.count("Not checked") == 1
+    assert "\nAWS " not in text
+    assert text.splitlines()[-1].endswith(" · 8 not checked")
+
+
+def test_cluster_that_is_not_active():
+    snap = sample_snapshot()
+    snap.cluster["status"] = "UPDATING"
+    result = build(snap)
+    assert (result["exit_code"], result["steps"], result["downtime"]) == (2, [], [])
+    text = report.render_terminal(result)
+    assert "EKS cluster prod has status UPDATING" in text
+    for left_out in ("UPGRADE STEPS", "Rollback", "DOWNTIME"):
+        assert left_out not in text
+
+
+def test_hybrid_nodes():
+    hybrid = {checks.COMPUTE_TYPE_LABEL: "hybrid"}
+    snap = make_snapshot(nodes=[make_node("self")] + [make_node(f"mi-{number}", hybrid) for number in range(3)])
+    text = report.render_terminal(build(snap))
+    assert "\nOther nodes     1 self-managed · 3 hybrid · 0 on Fargate\n" in text
+    assert "Upgrade the 3 hybrid nodes yourself." in text
+    assert "Replace the 1 self-managed node yourself" in text
+    assert "hybrid_nodes" not in build(sample_snapshot())["cluster"]
+
+
 def test_section_lines_have_the_same_width():
     text = report.render_terminal(build(sample_snapshot()))
     lines = [line for line in text.splitlines() if line.endswith("─")]
@@ -339,7 +373,7 @@ def test_rollback_text():
     snap.nodes, snap.pods = [], [make_pod("app", "fg-1", "ReplicaSet", {checks.FARGATE_PROFILE_LABEL: "x"})]
     assert "Delete the Fargate pods too" in rollback(snap)
 
-    snap.pods, snap.cluster = [], {"upgradePolicy": {"supportType": "STANDARD"}}
+    snap.pods, snap.cluster = [], {"status": "ACTIVE", "upgradePolicy": {"supportType": "STANDARD"}}
     snap.versions = {"1.34": {
         "endOfStandardSupportDate": datetime(2026, 12, 2, tzinfo=UTC),
         "endOfExtendedSupportDate": datetime(2027, 12, 2, tzinfo=UTC),
@@ -558,6 +592,9 @@ def run_main(monkeypatch, *args) -> int:
     ["scan", "--context"],
     ["scan", "--timeout", "soon"],
     ["scan", "--timeout", "300"],
+    ["scan", "--timeout", "0"],
+    ["scan", "--timeout", "0s"],
+    ["scan", "--timeout=-5s"],
     ["scan", "-o", "yaml"],
     ["scan", "--target-version", "1.3x"],
     ["scan", "--target-version", "1.30.0"],
@@ -567,15 +604,15 @@ def test_invalid_input_exits_with_3(monkeypatch, capsys, args):
     assert run_main(monkeypatch, *args) == 3
     output = capsys.readouterr()
     assert output.out == ""
-    assert output.err.count("\n") == 1
+    assert output.err.startswith("error: ") and output.err.count("\n") == 1
 
 
 def test_unknown_context(monkeypatch, capsys, tmp_path):
     monkeypatch.setenv("KUBECONFIG", str(tmp_path / "missing"))
     assert run_main(monkeypatch, "scan", "--context", "nope") == 3
-    assert capsys.readouterr().err == 'context "nope" not found in kubeconfig\n'
+    assert capsys.readouterr().err == 'error: context "nope" not found in kubeconfig\n'
     assert run_main(monkeypatch, "scan") == 3
-    assert capsys.readouterr().err.startswith("no kubeconfig context; ")
+    assert capsys.readouterr().err == "error: no current context in the kubeconfig\n"
 
 
 @pytest.mark.parametrize("output", ["terminal", "json"])
@@ -601,7 +638,9 @@ def test_failed_scan_exits_with_3(monkeypatch, capsys, error):
 
     monkeypatch.setattr(cli, "collect", failing_collect)
     assert run_main(monkeypatch, "scan") == 3
-    assert capsys.readouterr().out == ""
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err in ("error: cannot reach the cluster\n", "error: unexpected error\n")
 
 
 def test_version_and_help(monkeypatch, capsys):

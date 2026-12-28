@@ -1,20 +1,38 @@
 """Kubernetes calls go to a local HTTP server and AWS calls to botocore's Stubber."""
 
 import json
+import logging
+import ssl
+import subprocess
+import sys
 import threading
 import time
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import boto3
 import pytest
-from botocore.exceptions import NoCredentialsError
+from botocore.exceptions import (
+    EndpointConnectionError,
+    NoCredentialsError,
+    ProfileNotFound,
+    UnauthorizedSSOTokenError,
+)
 from botocore.stub import Stubber
 from kubernetes import client
 
-from eks_upgrade_check import collect
-from eks_upgrade_check.collect import AWS_SOURCES, AWSUnavailable, CallError, Clients, NodeGroup, ScanError, Snapshot
+from eks_upgrade_check import cli, collect
+from eks_upgrade_check.collect import (
+    AWS_SOURCES,
+    AWSUnavailable,
+    CallError,
+    Clients,
+    KubeContext,
+    NodeGroup,
+    ScanError,
+    Snapshot,
+)
 
 APPS = "/apis/apps/v1"
 ADMISSION = "/apis/admissionregistration.k8s.io/v1"
@@ -49,7 +67,7 @@ class FakeKube(ThreadingHTTPServer):
 class FakeKubeHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.requests.append(self.path)
-        path = self.path.split("?")[0].rstrip("/")
+        path = urlsplit(self.path).path.rstrip("/")
         not_found = (404, {"kind": "Status", "reason": "NotFound", "message": "not found"})
         status, body = self.server.responses.get(path, not_found)
         if body == "hang":
@@ -59,6 +77,15 @@ class FakeKubeHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(json.dumps(body).encode())
+
+    def do_POST(self):
+        """Answer sts:GetCallerIdentity, the only POST request of the tests."""
+        self.rfile.read(int(self.headers["Content-Length"]))
+        status, body = self.server.responses["sts"]
+        self.send_response(status)
+        self.send_header("Content-Type", "text/xml")
+        self.end_headers()
+        self.wfile.write(body.encode())
 
     def log_message(self, *args):
         pass
@@ -119,17 +146,20 @@ def test_failed_call_fails_only_its_source(kube, clients, snap):
     assert len(snap.nodes) == 1
 
 
+PROD = KubeContext("prod", "prod", "https://127.0.0.1")
+
+
 def test_server_version(kube, clients):
     kube.responses["/version"] = (200, {"gitVersion": "v1.35.2-eks-abc123"})
-    assert collect.server_version(clients, "prod") == "1.35"
+    assert collect.server_version(clients, PROD, "") == "1.35"
 
 
 def test_timeout_stops_a_blocked_call(kube, clients, snap):
     kube.responses["/version"] = (200, "hang")
     clients.deadline = time.monotonic() + 0.2
     start = time.monotonic()
-    with pytest.raises(ScanError, match=r"cannot reach the cluster \(context prod\): scan timeout exceeded"):
-        collect.server_version(clients, "prod")
+    with pytest.raises(ScanError, match=r"cannot reach the cluster \(context prod\): connection timed out"):
+        collect.server_version(clients, PROD, "")
     assert time.monotonic() - start < 2
 
     # After the deadline no other call is made.
@@ -218,10 +248,10 @@ def test_karpenter_not_installed(clients, snap):
 # --- Kubeconfig ---
 
 
-def write_kubeconfig(path, contexts, server="http://127.0.0.1:1", current="", user=None):
+def write_kubeconfig(path, contexts, server="http://127.0.0.1:1", current="", user=None, **cluster):
     content = {
         "contexts": [{"name": name, "context": {"cluster": name, "user": "me"}} for name in contexts],
-        "clusters": [{"name": name, "cluster": {"server": server}} for name in contexts],
+        "clusters": [{"name": name, "cluster": {"server": server, **cluster}} for name in contexts],
         "users": [{"name": "me", "user": user or {}}],
     }
     if current:
@@ -238,52 +268,29 @@ def test_kubeconfig_files_are_merged(monkeypatch, tmp_path):
     assert list(merged["contexts"]) == ["a", "b"]
 
 
-def test_failed_login_command(monkeypatch, tmp_path):
-    login = {"exec": {"apiVersion": "client.authentication.k8s.io/v1beta1", "command": "false", "args": []}}
-    write_kubeconfig(tmp_path / "config", ["prod"], user=login)
-    monkeypatch.setattr("kubernetes.config.kube_config.KUBE_CONFIG_DEFAULT_LOCATION", str(tmp_path / "config"))
-    monkeypatch.setenv("KUBECONFIG", str(tmp_path / "config"))
-    with pytest.raises(ScanError, match="the login command in the kubeconfig failed"):
-        collect.connect_kube(Clients(deadline=time.monotonic() + 30), "prod")
-
-
-def test_collect_without_aws_name(monkeypatch, tmp_path, kube):
-    """The whole scan on a cluster that is not EKS, without a current context."""
-    write_kubeconfig(tmp_path / "config", ["kind-test"], server=f"http://127.0.0.1:{kube.server_port}")
-    monkeypatch.setattr("kubernetes.config.kube_config.KUBE_CONFIG_DEFAULT_LOCATION", str(tmp_path / "config"))
-    monkeypatch.setenv("KUBECONFIG", str(tmp_path / "config"))
-    kube.responses["/version"] = (200, {"gitVersion": "v1.34.0"})
-    snap = collect.collect("kind-test", "", "", "", 30)
-    assert (snap.current, snap.target, snap.context) == ("1.34", "1.35", "kind-test")
-    assert snap.aws_error == (
-        'cannot read the EKS cluster name and region from kubeconfig cluster "kind-test"; pass --cluster and --region'
-    )
-    assert set(snap.errors) == set(AWS_SOURCES)
-
-
 # --- AWS identity ---
 
 
 @pytest.mark.parametrize(("code", "message"), [
-    ("ExpiredTokenException", 'no valid AWS credentials (ExpiredTokenException); run "aws sso login" or set AWS_PROFILE'),
-    ("AccessDenied", 'no valid AWS credentials (AccessDenied); run "aws sso login" or set AWS_PROFILE'),
+    ("ExpiredTokenException", "AWS credentials expired"),
+    ("InvalidClientTokenId", "AWS credentials not valid"),
 ])
 def test_invalid_credentials(clients, snap, code, message):
     with Stubber(clients.sts) as sts:
         sts.add_client_error("get_caller_identity", code)
-        with pytest.raises(AWSUnavailable) as error:
+        with pytest.raises(AWSUnavailable, match=message):
             collect.check_identity(snap, clients, "")
-    assert str(error.value) == message
     assert snap.aws_identity is None
 
 
-def test_credential_error_is_shortened():
-    text = "failed to refresh cached credentials, the SSO session has expired or is invalid and needs a new login\nmore"
-    assert str(collect.credentials_error(ValueError(text))) == (
-        "no valid AWS credentials (failed to refresh cached credentials, the SSO session has expired or is invalid…); "
-        'run "aws sso login" or set AWS_PROFILE'
-    )
-    assert "Unable to locate credentials" in str(collect.credentials_error(NoCredentialsError()))
+@pytest.mark.parametrize(("error", "message"), [
+    (NoCredentialsError(), "no AWS credentials"),
+    (ProfileNotFound(profile="prod"), "no AWS credentials"),
+    (UnauthorizedSSOTokenError(), "AWS credentials expired"),
+    (EndpointConnectionError(endpoint_url="https://sts.amazonaws.com"), "cannot reach AWS"),
+])
+def test_aws_problem(error, message):
+    assert collect.aws_problem(error) == message
 
 
 def identity(account) -> dict:
@@ -296,7 +303,7 @@ def test_wrong_account(clients, snap):
         with pytest.raises(AWSUnavailable) as error:
             collect.check_identity(snap, clients, "222222222222")
     assert str(error.value) == (
-        "AWS credentials are for account 111111111111, the cluster is in account 222222222222; set AWS_PROFILE"
+        "AWS credentials are for account 111111111111, the cluster is in account 222222222222"
     )
 
 
@@ -314,7 +321,7 @@ def test_identity(clients, snap):
 
 def test_no_aws_call_without_valid_credentials(kube, clients, snap):
     clients.sts = clients.eks = clients.ec2 = clients.quotas = clients.ssm = None  # any use would raise
-    error = AWSUnavailable("no valid AWS credentials")
+    error = AWSUnavailable("no AWS credentials")
     collect.mark_aws_unavailable(snap, error)
     collect.collect_sources(snap, clients, explicit_target=False)
     assert snap.errors == {source: error for source in AWS_SOURCES}
@@ -554,3 +561,216 @@ def test_one_line():
 ])
 def test_image_tag(image, tag):
     assert collect.image_tag(image) == tag
+
+
+# --- Errors that stop the scan ---
+
+ARN = "arn:aws:sts::123456789012:assumed-role/dev/miro"
+EKS_NAME = "arn:aws:eks:eu-west-1:123456789012:cluster/prod"
+EKS_HOST = "http://ABC.gr7.eu-west-1.eks.amazonaws.com"
+VERSION = "v1.34.2-eks-5d4a308"
+LOGIN = {"exec": {"apiVersion": "client.authentication.k8s.io/v1beta1", "command": "false", "args": []}}
+IDENTITY = f"""<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>{ARN}</Arn><UserId>x</UserId>
+<Account>123456789012</Account></GetCallerIdentityResult></GetCallerIdentityResponse>"""
+EXPIRED = "<ErrorResponse><Error><Code>ExpiredToken</Code><Message>expired</Message></Error></ErrorResponse>"
+NOT_FOUND = (404, {"__type": "ResourceNotFoundException", "message": "No cluster found"})
+
+
+@pytest.fixture
+def scan(monkeypatch, capsys, tmp_path, kube):
+    """Run "scan" against local servers and return the exit code, stdout and stderr."""
+    config = tmp_path / "config"
+    local = f"http://127.0.0.1:{kube.server_port}"
+    monkeypatch.setattr("kubernetes.config.kube_config.KUBE_CONFIG_DEFAULT_LOCATION", str(config))
+    monkeypatch.setenv("KUBECONFIG", str(config))
+    for name in ("AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"):
+        monkeypatch.setenv(name, str(tmp_path / "missing"))
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(name, "test")
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    monkeypatch.setenv("AWS_MAX_ATTEMPTS", "1")
+    monkeypatch.setenv("AWS_ENDPOINT_URL", local)
+    kube.responses["sts"] = (200, IDENTITY)
+    kube.responses["/version"] = (200, {"gitVersion": VERSION})
+
+    def run(*args, content=None, cluster="prod", server=local, user=None, **options):
+        if content is None:
+            write_kubeconfig(config, ["prod"], server=server, current="prod", user=user, **options)
+            text = json.loads(config.read_text())
+            text["contexts"][0]["context"]["cluster"] = text["clusters"][0]["name"] = cluster
+            config.write_text(json.dumps(text))
+        else:
+            config.write_text(content)
+        monkeypatch.setattr(logging.root, "handlers", [])  # print log lines as outside of pytest
+        monkeypatch.setattr(collect.log, "level", logging.NOTSET)
+        monkeypatch.setattr("sys.argv", ["eks-upgrade-check", "scan", *args])
+        code = cli.main()
+        output = capsys.readouterr()
+        return code, output.out, output.err
+
+    return run
+
+
+def assert_error(result, message):
+    assert result == (3, "", f"error: {message}\n")
+
+
+@pytest.mark.parametrize("version", ["v1.37.0", "v1.33.1-eks-1-33-5", "v1.33.1-gke.100"])
+@pytest.mark.parametrize("flags", [[], ["--cluster", "prod", "--region", "eu-west-1"]])
+def test_not_eks(kube, scan, version, flags):
+    kube.responses["/version"] = (200, {"gitVersion": version})
+    assert_error(scan(*flags), f"not an EKS cluster (context prod, version {version})")
+    assert kube.requests == ["/version/"]  # no other call
+
+
+def test_connection_refused(scan):
+    assert_error(scan(server="https://127.0.0.1:1"), "cannot reach the cluster (context prod): connection refused")
+
+
+def test_server_name_not_found(scan):
+    message = "cannot reach the cluster (context prod): server name not found"
+    assert_error(scan(server="https://eks.invalid"), message)
+
+
+def test_first_call_times_out(monkeypatch, kube, scan):
+    assert collect.FIRST_CALL_TIMEOUT == 10
+    monkeypatch.setattr(collect, "FIRST_CALL_TIMEOUT", 0.2)
+    kube.responses["/version"] = (200, "hang")
+    assert_error(scan(), "cannot reach the cluster (context prod): connection timed out")
+
+
+def test_server_error(kube, scan):
+    kube.responses["/version"] = (503, {})
+    assert_error(scan(), "cannot reach the cluster (context prod): server error 503")
+
+
+def test_certificate_not_trusted(kube, scan, tmp_path):
+    key, certificate = str(tmp_path / "key"), str(tmp_path / "certificate")
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
+         "-keyout", key, "-out", certificate],
+        check=True, capture_output=True,
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certificate, key)
+    kube.socket = context.wrap_socket(kube.socket, server_side=True)
+    message = "cannot reach the cluster (context prod): certificate not trusted"
+    assert_error(scan(server=f"https://localhost:{kube.server_port}"), message)
+
+
+@pytest.mark.parametrize("cause", ["login command", "401"])
+def test_not_logged_in(monkeypatch, kube, scan, cause):
+    kube.responses["/version"] = (401, {})
+    user = LOGIN if cause == "login command" else None
+    assert_error(scan(user=user), f"no access to the cluster (context prod): {ARN}")
+    kube.responses["sts"] = (403, EXPIRED)
+    assert_error(scan(user=user), "not logged in to the cluster (context prod): AWS credentials expired")
+    monkeypatch.delenv("AWS_ACCESS_KEY_ID")
+    monkeypatch.delenv("AWS_SECRET_ACCESS_KEY")
+    assert_error(scan(user=user), "not logged in to the cluster (context prod): no AWS credentials")
+
+
+def test_forbidden(kube, scan):
+    kube.denied("/version")
+    assert_error(scan(), f"no access to the cluster (context prod): {ARN}")
+    kube.responses["sts"] = (403, EXPIRED)
+    assert_error(scan(), "no access to the cluster (context prod)")
+
+
+def test_login_command_not_found(scan):
+    user = {"exec": {**LOGIN["exec"], "command": "no-such-command"}}
+    message = 'not logged in to the cluster (context prod): command "no-such-command" not found'
+    assert_error(scan(user=user), message)
+
+
+def test_login_uses_the_profile_of_the_kubeconfig(scan):
+    user = {"exec": {**LOGIN["exec"], "env": [{"name": "AWS_PROFILE", "value": "missing"}]}}
+    assert_error(scan(user=user), "not logged in to the cluster (context prod): no AWS credentials")
+    assert collect.login_profile({"args": ["--profile", "dev"], "env": user["exec"]["env"]}) == "dev"
+    assert collect.login_profile({"args": ["--profile=dev"]}) == "dev"
+
+
+def test_raw_error_only_with_verbose(scan):
+    code, out, err = scan("-v", server="https://127.0.0.1:1")
+    assert (code, out) == (3, "")
+    assert "Connection refused" in err and err.count("\n") > 1
+
+
+def test_login_output_is_hidden_in_a_terminal(tmp_path):
+    """In a terminal the library lets the login command write to stderr directly."""
+    login = {"exec": {**LOGIN["exec"], "command": "sh", "args": ["-c", "echo raw error >&2; exit 1"]}}
+    write_kubeconfig(tmp_path / "config", ["prod"], current="prod", user=login)
+    script = (
+        "import sys; sys.stdout.isatty = lambda: True; sys.argv = ['x', 'scan']\n"
+        "from eks_upgrade_check.cli import main; sys.exit(main())"
+    )
+    environment = {
+        "PATH": "/usr/bin:/bin", "KUBECONFIG": str(tmp_path / "config"), "AWS_EC2_METADATA_DISABLED": "true",
+        "HOME": str(tmp_path),
+    }
+    result = subprocess.run([sys.executable, "-c", script], env=environment, capture_output=True, text=True)
+    assert (result.returncode, result.stdout) == (3, "")
+    assert result.stderr == "error: not logged in to the cluster (context prod): no AWS credentials\n"
+
+
+def eks_cluster(kube, status="ACTIVE", version="1.34", endpoint="https://ABC.gr7.eu-west-1.eks.amazonaws.com"):
+    kube.responses["/clusters/prod"] = (200, {"cluster": {
+        "name": "prod", "status": status, "version": version, "endpoint": endpoint,
+    }})
+
+
+DIFFERENT = "context prod and EKS cluster prod are different clusters"
+
+
+def test_different_endpoint(kube, scan):
+    proxy = {"proxy-url": f"http://127.0.0.1:{kube.server_port}"}
+    eks_cluster(kube, endpoint="https://XYZ.gr7.eu-west-1.eks.amazonaws.com")
+    assert_error(scan(cluster=EKS_NAME, server=EKS_HOST, **proxy), DIFFERENT)
+    eks_cluster(kube)
+    assert scan(cluster=EKS_NAME, server=EKS_HOST, **proxy)[2] == ""
+
+
+def test_tunnel_to_another_version(kube, scan):
+    eks_cluster(kube, version="1.33")
+    assert_error(scan(cluster=EKS_NAME), DIFFERENT)
+    eks_cluster(kube, version="1.33", status="UPDATING")
+    assert scan(cluster=EKS_NAME)[2] == ""
+    eks_cluster(kube)
+    assert scan(cluster=EKS_NAME)[2] == ""
+
+
+def test_eks_cluster_not_found(kube, scan):
+    kube.responses["/clusters/prod"] = NOT_FOUND
+    assert_error(scan(cluster=EKS_NAME), "EKS cluster prod not found in eu-west-1 (account 123456789012)")
+
+
+def test_cluster_from_flags_must_be_verified(kube, scan):
+    flags = ["--cluster", "staging", "--region", "eu-west-1"]
+    kube.responses["sts"] = (403, EXPIRED)
+    message = "cannot verify that context prod is EKS cluster staging: AWS credentials expired"
+    assert_error(scan(*flags, cluster=EKS_NAME), message)
+    code, out, err = scan(cluster=EKS_NAME)  # the name from the kubeconfig needs no proof
+    assert (code, err) == (3, "")
+    assert "[!] Not checked: AWS credentials expired\n" in out
+
+
+ENTRY = "contexts: [{name: prod, context: {%s}}]\ncurrent-context: prod\n"
+
+
+@pytest.mark.parametrize(("content", "message"), [
+    ("", "the file is empty"),
+    ("a: [b", "not valid YAML"),
+    ("just text", "wrong structure"),
+    ("- a", "wrong structure"),
+    ("contexts: text", "contexts is not a list"),
+    ("contexts: [text]", "an entry in contexts has no name"),
+    ("contexts: [{name: prod, context: text}]", "context prod has the wrong structure"),
+    (ENTRY % "user: me", "context prod has no cluster"),
+    (ENTRY % "cluster: prod" + "clusters: [{name: prod, cluster: {server: 'https://x'}}]", "context prod has no user"),
+    (ENTRY % "cluster: prod, user: me", "cluster prod of context prod not found"),
+    (ENTRY % "cluster: prod, user: me" + "clusters: [{name: prod}]\nusers: [{name: me}]", "cluster prod has no server"),
+])
+def test_invalid_kubeconfig(scan, tmp_path, content, message):
+    assert_error(scan(content=content), f"kubeconfig {tmp_path / 'config'}: {message}")

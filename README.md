@@ -10,6 +10,8 @@ It looks for things that stall an upgrade, such as a PodDisruptionBudget that bl
 
 It prints the commands but never runs them, and changes nothing in the cluster or AWS.
 
+It works only with Amazon EKS and stops with an error on other clusters (see [Limits](#limits)).
+
 ![Sample report](docs/screenshot.png)
 
 The screenshot shows sample data. This is a personal project.
@@ -17,10 +19,10 @@ The screenshot shows sample data. This is a personal project.
 ## Tested on
 
 - Unit tests with fake Kubernetes and AWS data.
-- Local kind clusters with Kubernetes 1.35 and 1.36, Kubernetes checks only, with the permissions from `deploy/clusterrole.yaml`. A node drain confirmed the PodDisruptionBudget and toleration findings, and a pod with a mounted `gitRepo` volume did not start.
-- An EKS 1.35 test cluster in `eu-west-1` with two managed AL2023 nodes, scanned for 1.36. Test workloads with a blocking PodDisruptionBudget, overlapping PodDisruptionBudgets, a pinned Deployment, a crashing Deployment, a pod without a controller and a webhook without endpoints were all reported.
+- Up to version 1.4.1: local kind clusters with Kubernetes 1.35 and 1.36, Kubernetes checks only, with the permissions from `deploy/clusterrole.yaml`. A node drain confirmed the PodDisruptionBudget and toleration findings, and a pod with a mounted `gitRepo` volume did not start. Since 1.5.0 the tool refuses clusters that are not Amazon EKS.
+- An earlier version: an EKS 1.35 test cluster in `eu-west-1` with two managed AL2023 nodes, scanned for 1.36. Test workloads with a blocking PodDisruptionBudget, overlapping PodDisruptionBudgets, a pinned Deployment, a crashing Deployment, a pod without a controller and a webhook without endpoints were all reported.
 
-Karpenter, Fargate and self-managed nodes were not tested on a real EKS cluster, and the printed upgrade commands were not run.
+Karpenter, Fargate, self-managed nodes and EKS Hybrid Nodes were not tested on a real EKS cluster, version 1.5.0 was not run on one, and the printed upgrade commands were not run.
 
 ## Install
 
@@ -43,14 +45,14 @@ eks-upgrade-check scan --context prod --target-version 1.35
 eks-upgrade-check scan -o json > report.json
 ```
 
-The cluster name and region come from the kubeconfig. If they cannot be read from it, pass `--cluster` and `--region`. `--timeout` (default `5m`) limits the whole scan, and `-v` logs every API call to stderr.
+The cluster name and region come from the kubeconfig. If they cannot be read from it, pass `--cluster` and `--region`. The tool stops when the context and the EKS cluster are not the same cluster. `--timeout` (default `5m`) limits the whole scan, and `-v` logs every API call and the full errors to stderr.
 
 Exit codes:
 
 - `0` ready, everything was checked
 - `1` warnings only
 - `2` at least one blocker
-- `3` no blockers, but a check could not run; also a failed scan or invalid input
+- `3` no blockers, but a check could not run; also a failed scan or invalid input, with one `error:` line on stderr and no report
 
 ## Checks
 
@@ -82,6 +84,7 @@ aws eks create-access-entry --cluster-name <cluster> --principal-arn <role-arn> 
 - Deprecated APIs come from Upgrade Insights, which sees API calls made to the cluster. The tool does not scan manifests in Git or Helm charts (use [Pluto](https://github.com/FairwindsOps/pluto) for that) and does not detect deprecated CRD versions.
 - The Karpenter compatibility matrix is maintained by hand and covers Kubernetes versions up to 1.37.
 - EKS Auto Mode NodePool limits are not checked.
+- EKS Anywhere and EKS Distro clusters can report a version in the same format as Amazon EKS, and are then not refused.
 - It does not run inside a pod; it needs a kubeconfig context.
 - It runs on macOS and Linux, not on Windows.
 
