@@ -14,7 +14,7 @@ It works only with Amazon EKS and stops with an error on other clusters (see [Li
 
 ![Sample report](docs/screenshot.png)
 
-The screenshot shows sample data in the layout of an earlier version. This is a personal project.
+The screenshot shows sample data. This is a personal project.
 
 ## Tested on
 
