@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, EndpointConnectionError
 from kubernetes.client.exceptions import ApiException
 
 from eks_upgrade_check import checks
@@ -15,6 +15,7 @@ from eks_upgrade_check.collect import (
     NodeClass,
     NodeGroup,
     NodePool,
+    ScanTimeout,
     SelfManagedAddon,
     Snapshot,
     Subnet,
@@ -102,8 +103,8 @@ def test_failed_sources_are_not_checked():
     snap = make_snapshot()
     denied = ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "GetServiceQuota")
     snap.errors["eni-quota"] = CallError("servicequotas:GetServiceQuota", denied)
-    snap.errors["fargate"] = ValueError("cannot read the EKS cluster name; pass --cluster and --region")
-    snap.errors["insights"] = AWSUnavailable("no valid AWS credentials (ExpiredTokenException)")
+    snap.errors["fargate"] = ValueError("no profiles")
+    snap.errors["insights"] = AWSUnavailable("AWS credentials expired")
     results = {result.check: result for result in checks.run_checks(snap)}
 
     assert len(results) == 15
@@ -112,8 +113,8 @@ def test_failed_sources_are_not_checked():
         NOT_CHECKED, "not checked: AccessDeniedException (servicequotas:GetServiceQuota)"
     )
     assert results["Fargate"].status == NOT_CHECKED
-    assert "--cluster and --region" in results["Fargate"].summary
-    assert results["Upgrade Insights"].summary == "not checked: no AWS access (see CLUSTER)"
+    assert results["Fargate"].summary == "not checked: no profiles"
+    assert results["Upgrade Insights"].summary == "not checked: AWS credentials expired"
     assert results["Node health"].status == OK
 
 
@@ -126,6 +127,15 @@ def test_reason():
     forbidden.body = '{"kind": "Status", "reason": "Forbidden", "message": "pods is forbidden"}'
     assert checks.reason(CallError("list pods", forbidden)) == "Forbidden (list pods)"
     assert checks.reason(ValueError("short")) == "short"
+
+    # These fail every call, so the call is left out and the report prints them once.
+    expired = ClientError({"Error": {"Code": "ExpiredTokenException", "Message": "expired"}}, "ListAddons")
+    assert checks.reason(CallError("eks:ListAddons", expired)) == "AWS credentials expired"
+    offline = EndpointConnectionError(endpoint_url="https://eks.eu-west-1.amazonaws.com")
+    assert checks.reason(CallError("eks:ListAddons", offline)) == "cannot reach AWS"
+    assert checks.reason(CallError("list pods", ScanTimeout())) == "scan timeout exceeded"
+    refused = CallError("list pods", ConnectionRefusedError(61, "Connection refused"))
+    assert checks.reason(refused) == "cannot reach the cluster: connection refused"
 
 
 def test_finish_sorts_and_counts():
@@ -284,10 +294,12 @@ def test_containerd_is_grouped_by_node_owner():
         runtime_node("c", "containerd://2.1.4", {group: "ng"}), runtime_node("d", old, {pool: "default"}),
         runtime_node("e", old), runtime_node("f", "containerd://2.1.4"), make_node("no-info"),
         runtime_node("auto", old, {pool: "general", compute: "auto"}), runtime_node("fg", old, {compute: "fargate"}),
+        runtime_node("hybrid", old, {compute: "hybrid"}),
     ])
     result = run(checks.check_changes, snap, WARN)
     assert [f"{finding.resource} {finding.message}" for finding in result.findings] == [
         "Self-managed nodes run containerd 1.x (1 node)",
+        "Hybrid nodes run containerd 1.x (1 node)",
         "NodePool default runs containerd 1.x (1 node)",
         "Node group ng runs containerd 1.x (2 nodes)",
     ]

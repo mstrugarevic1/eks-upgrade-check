@@ -5,10 +5,11 @@ import logging
 import platform
 import re
 import sys
+import warnings
 from importlib.metadata import version
 
 from eks_upgrade_check.checks import run_checks
-from eks_upgrade_check.collect import ScanError, collect, validate_target
+from eks_upgrade_check.collect import ScanError, collect, log, validate_target
 from eks_upgrade_check.report import build_report, render_json, render_terminal, use_color
 
 EXIT_FAILED = 3  # failed scan or invalid input; the report sets 0, 1, 2 or 3 itself
@@ -40,16 +41,17 @@ class Parser(argparse.ArgumentParser):
     """argparse exits with 2 on invalid input, but 2 means "blockers" here."""
 
     def error(self, message: str):
-        self.exit(EXIT_FAILED, f"{message}\n")
+        self.exit(EXIT_FAILED, f"error: {message}\n")
 
 
 def parse_duration(text: str) -> float:
     """Convert a duration such as 5m, 30s or 1h30m to seconds."""
-    if text == "0":
-        return 0
-    if not re.fullmatch(f"({DURATION_PART})+", text):
-        raise argparse.ArgumentTypeError(f'invalid duration "{text}", use for example 5m or 30s')
-    return sum(float(number) * UNIT_SECONDS[unit] for number, unit in re.findall(DURATION_PART, text))
+    if text != "0" and not re.fullmatch(f"({DURATION_PART})+", text):
+        raise argparse.ArgumentTypeError(f'invalid duration "{text}"')
+    seconds = sum(float(number) * UNIT_SECONDS[unit] for number, unit in re.findall(DURATION_PART, text))
+    if seconds <= 0:
+        raise argparse.ArgumentTypeError("must be greater than 0")
+    return seconds
 
 
 def build_parser() -> Parser:
@@ -83,16 +85,29 @@ def build_parser() -> Parser:
     return parser
 
 
+def set_up_logging(verbose: bool) -> None:
+    """Show log lines and warnings, also those of the libraries, only with -v."""
+    if not verbose:
+        logging.basicConfig(handlers=[logging.NullHandler()])
+        warnings.simplefilter("ignore")
+        return
+    logging.basicConfig(stream=sys.stderr, format="time=%(asctime)s level=%(levelname)s %(message)s")
+    # Only this logger: the debug logs of the libraries can contain credentials.
+    log.setLevel(logging.DEBUG)
+
+
+def print_error(text: str) -> None:
+    """Print an error on one line; a name from the kubeconfig can contain a line break."""
+    print("error:", " ".join(text.split()), file=sys.stderr)
+
+
 def run_scan(args: argparse.Namespace) -> int:
     """Run the scan, print the report and return its exit code."""
+    set_up_logging(args.verbose)
     if args.output not in ("terminal", "json"):
         raise ScanError(f'--output must be terminal or json, got "{args.output}"')
     if args.target_version:
         validate_target(args.target_version)
-    logging.basicConfig(stream=sys.stderr, format="time=%(asctime)s level=%(levelname)s %(message)s")
-    if args.verbose:
-        # Only this logger: the debug logs of the libraries can contain credentials.
-        logging.getLogger("eks_upgrade_check").setLevel(logging.DEBUG)
 
     snap = collect(args.context, args.target_version, args.cluster, args.region, args.timeout)
     results = run_checks(snap) if snap.target else []
@@ -121,12 +136,13 @@ def main() -> int:
     try:
         return run_scan(args)
     except ScanError as err:
-        print(err, file=sys.stderr)
+        print_error(str(err))
     except KeyboardInterrupt:
         return 130
     except Exception as err:
         # Python exits with 1 on an unhandled error, and 1 means "warnings only" here.
-        print(f"unexpected error: {err!r}", file=sys.stderr)
+        log.debug(f"unexpected error: {err!r}")
+        print_error("unexpected error")
     return EXIT_FAILED
 
 

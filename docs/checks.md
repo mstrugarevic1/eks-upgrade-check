@@ -2,7 +2,18 @@
 
 BLOCK means it will break the upgrade or the node rotation. WARN means look at it before the upgrade.
 
-Checks marked (AWS) need AWS access. Without it they are reported as not checked and the rest still run.
+Checks marked (AWS) need AWS access. Without it they are reported as not checked and the rest still run. Checks that could not run for the same reason are listed together.
+
+## Before the checks
+
+The scan stops with an error when:
+- the server version is not an Amazon EKS version, such as `v1.32.5-eks-5d4a308`
+- the API server in the kubeconfig and the endpoint of the EKS cluster are different EKS hostnames
+- the kubeconfig points to a tunnel or a proxy, and the ACTIVE EKS cluster has another Kubernetes minor version
+- the EKS cluster does not exist in the account and region
+- `--cluster` or `--region` names another cluster than the kubeconfig, and `eks:DescribeCluster` fails
+
+Docs: [cluster endpoint](https://docs.aws.amazon.com/eks/latest/userguide/cluster-endpoint.html)
 
 ## Cluster
 
@@ -14,7 +25,7 @@ Version and support (AWS)
 Docs: [Kubernetes versions on EKS](https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html)
 
 EKS status (AWS)
-- BLOCK: cluster not ACTIVE
+- BLOCK: cluster not ACTIVE; the upgrade steps and the downtime list are left out
 - WARN: managed node group not ACTIVE
 
 Docs: [update a cluster](https://docs.aws.amazon.com/eks/latest/userguide/update-cluster.html), [node group errors](https://docs.aws.amazon.com/eks/latest/userguide/troubleshooting.html#troubleshoot-managed-node-groups)
@@ -35,7 +46,7 @@ Changes in the target version
 The check is named after the target, such as `Changes in 1.36`, and runs only the rules for that target.
 
 - `gitRepo` is a blocker because the kubelet refuses to run these pods from 1.36.
-- containerd 1.x is a warning. AWS and Kubernetes name 1.35 as the last version that supports it, but the [changelog](https://github.com/kubernetes/kubernetes/blob/master/CHANGELOG/CHANGELOG-1.37.md) moves the removal of the kubelet code for containerd 1.7 to 1.38. Nodes are grouped by node group, NodePool or self-managed nodes. EKS Auto Mode and Fargate nodes are left out, because AWS manages their containerd version.
+- containerd 1.x is a warning. AWS and Kubernetes name 1.35 as the last version that supports it, but the [changelog](https://github.com/kubernetes/kubernetes/blob/master/CHANGELOG/CHANGELOG-1.37.md) moves the removal of the kubelet code for containerd 1.7 to 1.38. Nodes are grouped by node group, NodePool, hybrid nodes or self-managed nodes. EKS Auto Mode and Fargate nodes are left out, because AWS manages their containerd version.
 - ingress-nginx is a warning because existing installations keep working. It is found by the image name, so a renamed image is missed.
 
 Docs: [Kubernetes versions on EKS](https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions-standard.html), [Kubernetes 1.35 release](https://kubernetes.io/blog/2025/12/17/kubernetes-v1-35-release/), [ingress-nginx retirement](https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/)

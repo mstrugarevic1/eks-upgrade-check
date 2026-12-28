@@ -11,15 +11,12 @@ from kubernetes.utils.quantity import parse_quantity
 
 from eks_upgrade_check.collect import (
     AMI_PARAMETERS,
-    AWSUnavailable,
-    CallError,
     NodeClass,
     NodeGroup,
     Snapshot,
     cluster_subnet_ids,
-    error_code,
-    one_line,
     parse_version,
+    reason,
 )
 
 # Finding levels
@@ -77,7 +74,6 @@ SUPPORT_WARN_BEFORE = timedelta(days=90)
 MAX_DETAILS = 5
 PENDING_GRACE = timedelta(minutes=5)  # pods are often Pending for a short time
 STUCK_AFTER = timedelta(minutes=30)  # how long an object may stay Terminating
-MAX_REASON = 100
 MIN_CLUSTER_SUBNET_IPS = 5  # EKS needs up to 5 free IPs for a control plane upgrade
 ENI_WARN = 0.8  # share of the ENI quota in use
 LIMIT_WARN = 0.9  # share of a NodePool limit in use
@@ -264,7 +260,7 @@ def check_version(snap: Snapshot) -> Result:
 def check_status(snap: Snapshot) -> Result:
     """The cluster and its managed node groups must be ACTIVE."""
     findings = []
-    if snap.cluster and snap.cluster.get("status") != "ACTIVE":
+    if not cluster_active(snap):
         findings.append(Finding(
             BLOCK, "EKS cluster", snap.cluster_name,
             f"has status {snap.cluster.get('status', '')}",
@@ -286,6 +282,11 @@ def check_status(snap: Snapshot) -> Result:
     if snap.node_groups:
         return Result(f"cluster and {plural(len(snap.node_groups), 'node group')} ACTIVE", findings)
     return Result("cluster ACTIVE, no managed node groups", findings)
+
+
+def cluster_active(snap: Snapshot) -> bool:
+    """Tell whether EKS accepts an update; a status that could not be read counts as ACTIVE."""
+    return not snap.cluster or snap.cluster.get("status") == "ACTIVE"
 
 
 # --- Upgrade Insights ---
@@ -355,7 +356,7 @@ def ingress_nginx_findings(snap: Snapshot) -> list[Finding]:
 
 
 def containerd_findings(snap: Snapshot) -> list[Finding]:
-    """Group the nodes with containerd 1.x by node group, NodePool or self-managed nodes.
+    """Group the nodes with containerd 1.x by node group, NodePool, hybrid or self-managed nodes.
 
     It is a warning because the kubelet still starts with containerd 1.7, see "containerd v1.7" in
     https://github.com/kubernetes/kubernetes/blob/master/CHANGELOG/CHANGELOG-1.37.md
@@ -365,9 +366,11 @@ def containerd_findings(snap: Snapshot) -> list[Finding]:
     for node in snap.nodes:
         labels = labels_of(node)
         runtime = node.get("status", {}).get("nodeInfo", {}).get("containerRuntimeVersion", "")
-        if not runtime.startswith("containerd://1.") or COMPUTE_TYPE_LABEL in labels:
+        if not runtime.startswith("containerd://1.") or labels.get(COMPUTE_TYPE_LABEL, "hybrid") != "hybrid":
             continue
-        if NODEGROUP_LABEL in labels:
+        if COMPUTE_TYPE_LABEL in labels:
+            group = ("Hybrid nodes", "")
+        elif NODEGROUP_LABEL in labels:
             group = ("Node group", labels[NODEGROUP_LABEL])
         elif NODEPOOL_LABEL in labels:
             group = ("NodePool", labels[NODEPOOL_LABEL])
@@ -380,7 +383,8 @@ def containerd_findings(snap: Snapshot) -> list[Finding]:
         verb = "runs" if name else "run"
         findings.append(Finding(
             WARN, kind, name, f"{verb} containerd 1.x ({plural(count, 'node')})",
-            "Move them to an AMI with containerd 2.x before the upgrade.",
+            "Upgrade containerd on them to 2.x before the upgrade." if kind == "Hybrid nodes"
+            else "Move them to an AMI with containerd 2.x before the upgrade.",
             DOCS_CONTAINERD,
         ))
     return findings
@@ -454,6 +458,11 @@ def auto_mode_nodes(snap: Snapshot) -> int:
     return len([node for node in snap.nodes if labels_of(node).get(COMPUTE_TYPE_LABEL) == "auto"])
 
 
+def hybrid_nodes(snap: Snapshot) -> int:
+    """Count the EKS Hybrid Nodes: https://docs.aws.amazon.com/eks/latest/userguide/hybrid-nodes-overview.html"""
+    return len([node for node in snap.nodes if labels_of(node).get(COMPUTE_TYPE_LABEL) == "hybrid"])
+
+
 def only_auto_mode(snap: Snapshot) -> bool:
     """Tell whether EKS Auto Mode manages every node except Fargate nodes.
 
@@ -467,7 +476,7 @@ def only_auto_mode(snap: Snapshot) -> bool:
 
 
 def self_managed(node: dict) -> bool:
-    """Tell whether a node is not in a managed node group, Karpenter, Auto Mode or Fargate."""
+    """Tell whether a node is not in a managed node group, Karpenter, Auto Mode, Fargate or a hybrid node."""
     labels = labels_of(node)
     return not (NODEGROUP_LABEL in labels or NODEPOOL_LABEL in labels or COMPUTE_TYPE_LABEL in labels)
 
@@ -1281,15 +1290,3 @@ def finish(result: Result) -> None:
             result.summary += f", {plural(warnings, 'warning')}"
     elif warnings:
         result.status, result.summary = WARN, plural(warnings, "warning")
-
-
-def reason(error: Exception) -> str:
-    """Shorten an error to one line; the full error is in the -v log.
-
-    An API error becomes its code and the call, such as "Forbidden (list pods)".
-    """
-    if isinstance(error, AWSUnavailable):
-        return "no AWS access (see CLUSTER)"
-    if isinstance(error, CallError) and error_code(error.error):
-        return f"{error_code(error.error)} ({error.call})"
-    return one_line(str(error), MAX_REASON)

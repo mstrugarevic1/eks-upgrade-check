@@ -23,9 +23,11 @@ from eks_upgrade_check.checks import (
     auto_mode_nodes,
     az_count,
     blocked_by_pdb,
+    cluster_active,
     day,
     fargate_pods,
     has_al2_ami,
+    hybrid_nodes,
     labels_of,
     no_al2_ami,
     node_pins,
@@ -113,6 +115,7 @@ def build_steps(snap: Snapshot, results: list[Result]) -> list[dict]:
         karpenter_step(snap, after),
         auto_mode_step(snap, after),
         self_managed_nodes_step(snap),
+        hybrid_nodes_step(snap),
         fargate_step(snap, after),
     ):
         if step:
@@ -247,6 +250,11 @@ def self_managed_nodes_step(snap: Snapshot) -> dict | None:
     return make_step(f"Replace the {nodes} yourself (new AMI in their launch template)")
 
 
+def hybrid_nodes_step(snap: Snapshot) -> dict | None:
+    count = hybrid_nodes(snap)
+    return make_step(f"Upgrade the {plural(count, 'hybrid node')} yourself") if count else None
+
+
 def fargate_step(snap: Snapshot, after: str) -> dict | None:
     count = fargate_pods(snap)
     if not count:
@@ -295,6 +303,7 @@ def build_downtime(snap: Snapshot) -> list[dict]:
 def build_report(snap: Snapshot, results: list[Result]) -> dict:
     """Build the report. results is empty when there is nothing to upgrade."""
     checks, findings = [], []
+    upgradable = snap.target and cluster_active(snap)  # EKS rejects an update in any other status
     for result in results:
         checks.append({"name": result.check, "status": result.status, "summary": result.summary})
         for finding in result.findings:
@@ -313,8 +322,8 @@ def build_report(snap: Snapshot, results: list[Result]) -> dict:
         "cluster": cluster_facts(snap),
         "checks": checks,
         "findings": findings,
-        "steps": build_steps(snap, results) if snap.target else [],
-        "downtime": build_downtime(snap) if snap.target else [],
+        "steps": build_steps(snap, results) if upgradable else [],
+        "downtime": build_downtime(snap) if upgradable else [],
     }
     if snap.target:
         report["result"], report["exit_code"] = outcome(
@@ -355,7 +364,8 @@ def format_time(moment: datetime) -> str:
 def cluster_facts(snap: Snapshot) -> dict:
     """Return the facts about the cluster.
 
-    A fact that could not be read is null, or left out if it is plain text.
+    A fact that could not be read is null, or left out if it is plain text. hybrid_nodes is left
+    out when there are none.
     """
     facts = {
         "aws_identity": snap.aws_identity,
@@ -370,13 +380,14 @@ def cluster_facts(snap: Snapshot) -> dict:
         "node_groups": node_group_facts(snap),
         "karpenter": karpenter_facts(snap),
         "self_managed_nodes": None if snap.failed("nodes") else count_self_managed(snap),
+        "hybrid_nodes": hybrid_nodes(snap),
         "fargate_pods": None if snap.failed("pods") else fargate_pods(snap),
         "addons": addon_facts(snap),
         "insights_refreshed_at": insights_refreshed_at(snap),
     }
     if snap.failed("eks-cluster"):
         facts["upgrade_policy"] = None
-    for key in ("aws_error", "name", "region", "target_version", "latest_version", "upgrade_policy"):
+    for key in ("aws_error", "name", "region", "target_version", "latest_version", "upgrade_policy", "hybrid_nodes"):
         if not facts[key]:
             del facts[key]
     return facts
@@ -507,8 +518,6 @@ def cluster_lines(cluster: dict) -> list[str]:
     lines = []
     if cluster["aws_identity"]:
         lines += fact("AWS identity", cluster["aws_identity"]["arn"])
-    elif cluster.get("aws_error"):
-        lines += fact("AWS", f"not available: {cluster['aws_error']}")
 
     version = cluster["current_version"]
     if cluster.get("target_version"):
@@ -526,8 +535,10 @@ def cluster_lines(cluster: dict) -> list[str]:
     if cluster["karpenter"]:
         lines += fact("Karpenter", karpenter_text(cluster["karpenter"]))
     if cluster["self_managed_nodes"] is not None and cluster["fargate_pods"] is not None:
-        nodes = f"{cluster['self_managed_nodes']} self-managed · {cluster['fargate_pods']} on Fargate"
-        lines += fact("Other nodes", nodes)
+        nodes = [f"{cluster['self_managed_nodes']} self-managed", f"{cluster['fargate_pods']} on Fargate"]
+        if cluster.get("hybrid_nodes"):
+            nodes.insert(1, f"{cluster['hybrid_nodes']} hybrid")
+        lines += fact("Other nodes", " · ".join(nodes))
     if cluster["addons"] is not None:
         lines += fact("Add-ons", *addon_lines(cluster["addons"]))
     if cluster["insights_refreshed_at"]:
@@ -624,8 +635,15 @@ def with_marker(marker: str, lines: list[str], indent: int) -> list[str]:
 
 
 def check_lines(report: dict, color: bool) -> list[str]:
-    """Print the checks with a problem first, each with its findings, then one line per other check."""
+    """Print the checks with a problem first, each with its findings, then one line per other check.
+
+    Checks that were not run for the same reason are printed together.
+    """
     statuses = list(STATUS_ICONS)
+    not_checked = {}  # summary -> check names
+    for check in report["checks"]:
+        if check["status"] == NOT_CHECKED:
+            not_checked.setdefault(check["summary"], []).append(check["name"])
     lines = []
     for check in sorted(report["checks"], key=lambda check: statuses.index(check["status"])):
         status, name = check["status"], check["name"]
@@ -635,6 +653,15 @@ def check_lines(report: dict, color: bool) -> list[str]:
             continue
         if status == NOT_USED:
             lines.append(paint(f"[{icon}] {name:<{CHECK_WIDTH}}{check['summary']}", style, color))
+            continue
+        same_reason = not_checked.get(check["summary"], []) if status == NOT_CHECKED else []
+        if len(same_reason) > 1:
+            if name == same_reason[0]:
+                title = wrap_text("N" + check["summary"].removeprefix("n"), 4, color)
+                title = [f"    {paint(line.strip(), 'bold', color)}" for line in title]
+                lines += with_marker(paint(f"[{icon}]", style, color), title, 0)
+                names = [f"{item}," for item in same_reason[:-1]] + same_reason[-1:]
+                lines += [f"    {line}" for line in wrap(names, " ", WIDTH - 4)] + [""]
             continue
         lines.append(f"{paint(f'[{icon}]', style, color)} {paint(name, 'bold', color)}")
         if status == NOT_CHECKED:
