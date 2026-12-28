@@ -445,3 +445,12 @@ def test_parse_duration():
     assert cli.parse_duration("1h30m") == 5400
     assert cli.parse_duration("1.5m") == 90
     assert cli.parse_duration("500ms") == 0.5
+
+
+def test_long_details_are_wrapped():
+    details = ["add-on coredns: " + "word " * 20, "  helm/3.14: 12 requests in the last 30 days"]
+    finding = {"level": "WARN", "resource": "Insight", "message": "is unknown", "details": details, "fix": ""}
+    lines = report.finding_lines(finding, color=False)
+    assert max(len(line) for line in lines) <= report.WIDTH
+    assert lines[1].startswith("      add-on coredns: word")
+    assert lines[-1] == "        helm/3.14: 12 requests in the last 30 days"

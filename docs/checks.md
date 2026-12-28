@@ -42,18 +42,18 @@ Upgrade Insights (AWS)
 - BLOCK: an insight for the target version has status ERROR
 - WARN: status WARNING or UNKNOWN, or EKS returned no insights for the target
 
-Deprecated APIs, kubelet version skew and managed add-on compatibility come from Upgrade Insights.
+Deprecated APIs, kubelet version skew and managed add-on compatibility come from Upgrade Insights. Resources that are not passing are listed with the reason from AWS. For the status UNKNOWN the recommendation from AWS is left out, because the problem is not confirmed.
 
 Docs: [cluster insights](https://docs.aws.amazon.com/eks/latest/userguide/cluster-insights.html)
 
 Changes in the target version
-- BLOCK: workload with a `gitRepo` volume, target 1.36 or newer
+- BLOCK: workload with a `gitRepo` volume, target 1.33 or newer
 - WARN: nodes that run containerd 1.x, target 1.36 or newer
 - WARN: workload that runs the ingress-nginx controller, target 1.35 or newer
 
 The check is named after the target, such as `Changes in 1.36`, and runs only the rules for that target.
 
-- `gitRepo` is a blocker because the kubelet refuses to run these pods from 1.36.
+- `gitRepo` is a blocker because the [volume plugin](https://kubernetes.io/docs/concepts/storage/volumes/) is disabled by default since Kubernetes 1.33, so these pods do not start. From 1.36 it cannot be turned on again.
 - containerd 1.x is a warning. AWS and Kubernetes name 1.35 as the last version that supports it, but the [changelog](https://github.com/kubernetes/kubernetes/blob/master/CHANGELOG/CHANGELOG-1.37.md) moves the removal of the kubelet code for containerd 1.7 to 1.38. Nodes are grouped by node group, NodePool, hybrid nodes or self-managed nodes. EKS Auto Mode and Fargate nodes are left out, because AWS manages their containerd version.
 - ingress-nginx is a warning because existing installations keep working. It is found by the image name, so a renamed image is missed.
 
@@ -114,7 +114,7 @@ Workload health
 - WARN: pod Pending for more than 5 minutes
 - WARN: pod or namespace Terminating for more than 30 minutes
 
-Pods are grouped by workload, with one finding per problem. A pod of a ReplicaSet belongs to the Deployment whose selector matches it; other pods belong to their direct owner. Pods without a controller are listed one by one. A Deployment with 0 available replicas and crashlooping pods is one finding.
+Pods are grouped by workload, with one finding per problem. A pod of a ReplicaSet belongs to the Deployment whose selector matches it; other pods belong to their direct owner. Pods without a controller are listed one by one. A Deployment with 0 available replicas and its crashlooping or pending pods are one finding.
 
 Docs: [debug pods](https://kubernetes.io/docs/tasks/debug/debug-application/debug-pods/), [finalizers](https://kubernetes.io/docs/concepts/overview/working-with-objects/finalizers/)
 
@@ -155,8 +155,6 @@ The Kubernetes role in [clusterrole.yaml](../deploy/clusterrole.yaml) has get an
 kubectl apply -f deploy/clusterrole.yaml
 aws eks create-access-entry --cluster-name <cluster> --principal-arn <role-arn> --kubernetes-groups eks-upgrade-check
 ```
-
-Credentials from `aws login` need one more package, otherwise the AWS checks are not run: `pipx inject eks-upgrade-check 'botocore[crt]'`
 
 ## Other limits
 
