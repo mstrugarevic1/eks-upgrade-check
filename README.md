@@ -17,7 +17,7 @@ The screenshot shows sample data. This is a personal project.
 ## Tested on
 
 - Unit tests with fake Kubernetes and AWS data.
-- A local kind cluster, Kubernetes checks only.
+- Local kind clusters with Kubernetes 1.35 and 1.36, Kubernetes checks only, with the permissions from `deploy/clusterrole.yaml`. A node drain confirmed the PodDisruptionBudget and toleration findings, and a pod with a mounted `gitRepo` volume did not start.
 - An EKS 1.35 test cluster in `eu-west-1` with two managed AL2023 nodes, scanned for 1.36. Test workloads with a blocking PodDisruptionBudget, overlapping PodDisruptionBudgets, a pinned Deployment, a crashing Deployment, a pod without a controller and a webhook without endpoints were all reported.
 
 Karpenter, Fargate and self-managed nodes were not tested on a real EKS cluster, and the printed upgrade commands were not run.
@@ -54,7 +54,7 @@ Exit codes:
 
 ## Checks
 
-It checks version support, cluster and node group status, EKS Upgrade Insights, node health, node AMIs, Karpenter, Fargate, add-ons, PodDisruptionBudgets, pinned and unhealthy workloads, webhooks, free subnet IPs and the ENI quota.
+It checks version support, cluster and node group status, EKS Upgrade Insights, changes in the target version (containerd 1.x, `gitRepo` volumes, ingress-nginx), node health, node AMIs, Karpenter, Fargate, add-ons, PodDisruptionBudgets, pinned and unhealthy workloads, webhooks, free subnet IPs and the ENI quota.
 
 [docs/checks.md](docs/checks.md) lists what each check reports as a blocker or a warning.
 

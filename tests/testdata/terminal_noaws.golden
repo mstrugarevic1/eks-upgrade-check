@@ -52,6 +52,7 @@ CHECKS ────────────────────────�
 [!] Fargate
     Not checked: no AWS access (see CLUSTER)
 
+[✓] Changes in 1.35      no affected nodes or workloads found
 [✓] Node health          8 nodes, all Ready and schedulable
 [✓] Workload health      no unavailable, crashlooping, pending or stuck workloads
 [✓] Webhooks             3 fail-closed, all with ready endpoints

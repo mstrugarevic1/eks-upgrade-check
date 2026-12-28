@@ -27,6 +27,19 @@ Deprecated APIs, kubelet version skew and managed add-on compatibility come from
 
 Docs: [cluster insights](https://docs.aws.amazon.com/eks/latest/userguide/cluster-insights.html)
 
+Changes in the target version
+- BLOCK: workload with a `gitRepo` volume, target 1.36 or newer
+- WARN: nodes that run containerd 1.x, target 1.36 or newer
+- WARN: workload that runs the ingress-nginx controller, target 1.35 or newer
+
+The check is named after the target, such as `Changes in 1.36`, and runs only the rules for that target.
+
+- `gitRepo` is a blocker because the kubelet refuses to run these pods from 1.36.
+- containerd 1.x is a warning. AWS and Kubernetes name 1.35 as the last version that supports it, but the [changelog](https://github.com/kubernetes/kubernetes/blob/master/CHANGELOG/CHANGELOG-1.37.md) moves the removal of the kubelet code for containerd 1.7 to 1.38. Nodes are grouped by node group, NodePool or self-managed nodes. EKS Auto Mode and Fargate nodes are left out, because AWS manages their containerd version.
+- ingress-nginx is a warning because existing installations keep working. It is found by the image name, so a renamed image is missed.
+
+Docs: [Kubernetes versions on EKS](https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions-standard.html), [Kubernetes 1.35 release](https://kubernetes.io/blog/2025/12/17/kubernetes-v1-35-release/), [ingress-nginx retirement](https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/)
+
 ## Nodes
 
 Node health
