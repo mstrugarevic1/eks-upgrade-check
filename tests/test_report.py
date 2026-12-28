@@ -1,4 +1,5 @@
 import json
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -47,7 +48,7 @@ def make_node(name, labels=None) -> dict:
 def make_pod(namespace, name, owner, labels) -> dict:
     return {
         "metadata": {
-            "name": name, "namespace": namespace, "labels": labels, "ownerReferences": [{"kind": owner}],
+            "name": name, "namespace": namespace, "labels": labels, "ownerReferences": [{"kind": owner, "name": name.rpartition("-")[0], "controller": True}],
             "creationTimestamp": "2026-12-01T00:00:00Z",
         },
         "status": {"phase": "Running"},
@@ -55,7 +56,10 @@ def make_pod(namespace, name, owner, labels) -> dict:
 
 
 def make_deployment(namespace, name, replicas, labels=None, selector=None, available=1) -> dict:
-    spec = {"template": {"metadata": {"labels": labels or {}}, "spec": {"nodeSelector": selector or {}}}}
+    spec = {
+        "selector": {"matchLabels": labels or {"app": name}},
+        "template": {"metadata": {"labels": labels or {}}, "spec": {"nodeSelector": selector or {}}},
+    }
     if replicas is not None:
         spec["replicas"] = replicas
     return {
@@ -213,7 +217,7 @@ def test_up_to_date():
     assert (result["result"], result["exit_code"]) == ("UP_TO_DATE", 0)
     assert result["checks"] == result["findings"] == result["steps"] == result["downtime"] == []
     text = report.render_terminal(result)
-    assert text.endswith("\nAlready on the latest EKS version (1.36). Nothing to upgrade.\n")
+    assert text.endswith("\n✓ UP TO DATE  Already on the latest EKS version (1.36). Nothing to upgrade.\n")
     assert "CHECKS" not in text
 
 
@@ -224,9 +228,9 @@ def test_failed_sources_leave_facts_out():
         snap.errors[source] = CallError("setup", FileNotFoundError("file does not exist"))
     text = report.render_terminal(build(snap))
     for label in ("Support", "Upgrade policy", "Node groups", "Add-ons", "Insights"):
-        assert f"\n  {label} " not in text
+        assert f"\n{label} " not in text
     assert text.startswith("eks-upgrade-check · context prod · ")
-    assert "exit code 2" in text
+    assert text.splitlines()[-1].startswith("✗ NOT READY  ")
 
 
 def test_format_time():
@@ -246,6 +250,98 @@ def test_color(monkeypatch):
     monkeypatch.delenv("NO_COLOR")
     monkeypatch.setattr("sys.stdout.isatty", lambda: False)
     assert not report.use_color()
+
+
+def finding(level, name, fix="fix it") -> Finding:
+    return Finding(level, "Pod", name, "is broken", fix, "https://example.com", namespace="app")
+
+
+def terminal(snap: Snapshot, results: list[Result]) -> str:
+    return report.render_terminal(report.build_report(snap, results))
+
+
+def test_checks_are_ordered_and_findings_are_below_them():
+    results = [
+        Result("fine", status=checks.OK, check="A"),
+        Result("not used", status=checks.NOT_USED, check="B"),
+        Result("not checked: Forbidden (list pods)", status=checks.NOT_CHECKED, check="C"),
+        Result("1 warning", [finding(WARN, "d")], WARN, "D"),
+        Result("", [finding(WARN, "a"), finding(BLOCK, "z")], check="E"),
+        Result("fine too", status=checks.OK, check="F"),
+    ]
+    checks.finish(results[4])
+    text = terminal(make_snapshot(), results)
+    assert text.split("CHECKS ")[1].split("UPGRADE STEPS")[0].split("\n", 2)[2] == """\
+[✗] E
+    ✗ Pod app/z is broken
+      → fix it
+    ! Pod app/a is broken
+      → fix it
+
+[!] D
+    ! Pod app/d is broken
+      → fix it
+
+[!] C
+    Not checked: Forbidden (list pods)
+
+[✓] A                    fine
+[✓] F                    fine too
+[–] B                    not used
+
+"""
+    assert text.endswith("\n✗ NOT READY  1 blocker · 2 warnings · 1 not checked\n")
+    assert "https://" not in text
+
+
+def test_section_lines_have_the_same_width():
+    text = report.render_terminal(build(sample_snapshot()))
+    lines = [line for line in text.splitlines() if line.endswith("─")]
+    assert len(lines) == 5
+    assert {len(line) for line in lines} == {78}
+
+
+def test_wrapped_command_can_be_copied():
+    command = (
+        "aws eks update-nodegroup-version --region eu-west-1 --cluster-name prod --nodegroup-name ng-default "
+        "--kubernetes-version 1.35 --release-version 1.35.0-20261205"
+    )
+    lines = report.wrap_text(f"Run this: {command}", 7, False)
+    assert lines[0] == "       Run this:"
+    assert all(line.endswith(" \\") for line in lines[1:-1]) and len(lines) > 2
+    assert max(len(line) for line in lines) <= 78
+    script = "\n".join(lines[1:]).replace("aws eks", "echo aws eks", 1)
+    assert subprocess.check_output(["sh", "-c", script], text=True) == command + "\n"
+    assert report.wrap_text("kubectl get pods", 2, True) == ["  kubectl get pods"]
+    assert report.wrap_text("aws eks list-clusters", 2, True) == ["  \033[36maws eks list-clusters\033[0m"]
+
+
+def test_rollback_text():
+    def rollback(snap):
+        return report.rollback_text(report.build_report(snap, []))
+
+    start = "Rollback to 1.34 is possible for 7 days. Roll back the nodes first"
+    snap = make_snapshot()
+    assert rollback(snap) == f"{start}."
+
+    snap.nodes = [make_node("auto", {checks.COMPUTE_TYPE_LABEL: "auto"})]
+    assert rollback(snap) == f"{start}; EKS does this itself for Auto Mode nodes."
+
+    snap.nodes, snap.pods = [], [make_pod("app", "fg-1", "ReplicaSet", {checks.FARGATE_PROFILE_LABEL: "x"})]
+    assert "Delete the Fargate pods too" in rollback(snap)
+
+    snap.pods, snap.cluster = [], {"upgradePolicy": {"supportType": "STANDARD"}}
+    snap.versions = {"1.34": {
+        "endOfStandardSupportDate": datetime(2026, 12, 2, tzinfo=UTC),
+        "endOfExtendedSupportDate": datetime(2027, 12, 2, tzinfo=UTC),
+    }}
+    assert "upgrade policy to EXTENDED" in rollback(snap)
+
+    snap.versions["1.34"]["endOfExtendedSupportDate"] = datetime(2026, 12, 10, tzinfo=UTC)
+    assert rollback(snap) == ""  # EKS supports no rollback to this version
+
+    snap = make_snapshot(cluster_name="", region="", nodes=[make_node("self")])
+    assert rollback(snap) == ""  # no control plane step
 
 
 # --- Upgrade steps ---
@@ -302,8 +398,8 @@ def test_steps():
     }
     assert ebs["to"] == "v1.31.0-eksbuild.1"
     assert steps[2]["notes"] == [
-        "vpc-cni has custom configuration; check it with aws eks describe-addon-configuration "
-        "--addon-name vpc-cni --addon-version v1.20.1-eksbuild.1",
+        "vpc-cni has custom configuration, check it against the new version: "
+        "aws eks describe-addon-configuration --region eu-west-1 --addon-name vpc-cni --addon-version v1.20.1-eksbuild.1",
         "Self-managed coredns: set the image tag to v1.12.4-eksbuild.1 yourself.",
     ]
     assert [item["command"] for item in steps[3]["items"]] == [
@@ -384,6 +480,13 @@ def test_auto_mode():
     assert len(report.build_downtime(snap)) == 1  # the PDB does not prevent the replacement
 
 
+def test_al2_node_group_gets_no_update_command():
+    snap = make_snapshot(node_groups=[NodeGroup("old", "AL2_x86_64", target_release_missing=True)])
+    step = report.node_groups_step(snap)
+    assert "items" not in step
+    assert step["notes"] == ["old: move to a new node group with AL2023 or Bottlerocket (see CHECKS)."]
+
+
 def test_karpenter_step_with_al2():
     snap = make_snapshot(karpenter=Karpenter(
         "kube-system", "karpenter", "1.9.0", node_classes=[NodeClass("old", ["al2@latest"])]
@@ -415,6 +518,17 @@ def test_downtime():
         {"resource": "Deployment app/solo", "reason": "1 replica"},
         {"resource": "StatefulSet data/db", "reason": "1 replica"},
     ]
+
+
+def test_downtime_with_always_allow():
+    web = {"app": "web"}
+    snap = make_snapshot(
+        deployments=[make_deployment("app", "web", 1, web)], pdbs=[make_pdb("app", "web", 0, 1, 0, web)]
+    )
+    snap.pdbs[0]["spec"]["unhealthyPodEvictionPolicy"] = "AlwaysAllow"
+    assert report.build_downtime(snap) == []  # the healthy pod is still protected
+    snap.pdbs[0]["status"]["currentHealthy"] = 0
+    assert report.build_downtime(snap) == [{"resource": "Deployment app/web", "reason": "1 replica"}]
 
 
 # --- Command line ---

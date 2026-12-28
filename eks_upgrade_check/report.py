@@ -6,6 +6,7 @@ is made from the same dict.
 
 import json
 import os
+import re
 import sys
 from datetime import UTC, datetime
 
@@ -14,14 +15,17 @@ from eks_upgrade_check.checks import (
     NODEGROUP_LABEL,
     NODEPOOL_LABEL,
     NOT_CHECKED,
+    NOT_USED,
     OK,
     WARN,
     Result,
+    al2_node_group,
     auto_mode_nodes,
     az_count,
     blocked_by_pdb,
     day,
     fargate_pods,
+    has_al2_ami,
     labels_of,
     no_al2_ami,
     node_pins,
@@ -36,14 +40,33 @@ from eks_upgrade_check.collect import AMI_PARAMETERS, NodeGroup, Snapshot, parse
 
 UP_TO_DATE = "UP_TO_DATE"  # already on the latest EKS version; nothing was checked
 
+WIDTH = 78  # section lines and wrapped text
 FACT_WIDTH = 16  # CLUSTER labels
-CHECK_WIDTH = 22  # CHECKS names
-LINE_WIDTH = 80  # wrap for the add-on list
-FIX_WIDTH = 90  # wrap for the fix text
+CHECK_WIDTH = 21  # CHECKS names
 
 COLORS = {"bold": "1", "red": "31;1", "yellow": "33", "cyan": "36", "green": "32", "gray": "90"}
-STATUS_ICONS = {OK: ("✓", "green"), WARN: ("!", "yellow"), BLOCK: ("✗", "red"), NOT_CHECKED: ("?", "cyan")}
-RESULT_COLORS = {"NOT_READY": "red", "INCOMPLETE": "cyan", "READY_WITH_WARNINGS": "yellow", "READY": "green"}
+# Icon and color per check status, in the order in which the checks are printed.
+STATUS_ICONS = {
+    BLOCK: ("✗", "red"),
+    WARN: ("!", "yellow"),
+    NOT_CHECKED: ("!", "yellow"),
+    OK: ("✓", "green"),
+    NOT_USED: ("–", "gray"),
+}
+RESULT_ICONS = {
+    "NOT_READY": ("✗", "red"),
+    "INCOMPLETE": ("!", "cyan"),
+    "READY_WITH_WARNINGS": ("!", "yellow"),
+    "READY": ("✓", "green"),
+    UP_TO_DATE: ("✓", "green"),
+}
+
+# Step titles that the rollback line looks for.
+CONTROL_PLANE_TITLE = "Upgrade the control plane to"
+AUTO_MODE_TITLE = "EKS Auto Mode replaces its"
+
+# A command at the end of a text: the whole text, or after ": ".
+COMMAND = re.compile(r"(?:^|: )((?:aws eks|kubectl) .*)$")
 
 
 # --- Upgrade steps ---
@@ -97,7 +120,7 @@ def control_plane_step(snap: Snapshot) -> dict:
         f"aws eks update-cluster-version --region {snap.region} --name {snap.cluster_name} "
         f"--kubernetes-version {snap.target}"
     )
-    return make_step(f"Upgrade the control plane to {snap.target}", [{"command": command}])
+    return make_step(f"{CONTROL_PLANE_TITLE} {snap.target}", [{"command": command}])
 
 
 def addons_step(snap: Snapshot) -> dict | None:
@@ -115,8 +138,8 @@ def addons_step(snap: Snapshot) -> dict | None:
         ))
         if addon.configured:
             notes.append(
-                f"{addon.name} has custom configuration; check it with aws eks describe-addon-configuration "
-                f"--addon-name {addon.name} --addon-version {target}"
+                f"{addon.name} has custom configuration, check it against the new version: "
+                f"aws eks describe-addon-configuration --region {snap.region} --addon-name {addon.name} --addon-version {target}"
             )
     for addon in snap.self_managed_addons:
         if needs_update(addon.tag, addon.default):
@@ -145,10 +168,12 @@ def node_groups_step(snap: Snapshot) -> dict | None:
     for group in snap.node_groups:
         if group.ami_type == "CUSTOM":
             notes.append(f"{group.name}: update the AMI in the launch template yourself.")
+        elif al2_node_group(group) and not has_al2_ami(snap.target):
+            notes.append(f"{group.name}: move to a new node group with AL2023 or Bottlerocket (see CHECKS).")
         elif group.ami_type not in AMI_PARAMETERS:
             notes.append(f"{group.name}: check the {group.ami_type} release for {snap.target} yourself.")
         elif group.target_release_missing:
-            notes.append(f"{group.name}: no {group.ami_type} release for {snap.target} yet (see WARNINGS).")
+            notes.append(f"{group.name}: no {group.ami_type} release for {snap.target} yet (see CHECKS).")
         else:
             items.append(node_group_item(snap, group))
             if not group.target_release:
@@ -206,7 +231,7 @@ def auto_mode_step(snap: Snapshot, after: str) -> dict | None:
     count = auto_mode_nodes(snap)
     if not count:
         return None
-    return make_step(f"EKS Auto Mode replaces its {plural(count, 'node')} {after}")
+    return make_step(f"{AUTO_MODE_TITLE} {plural(count, 'node')} {after}")
 
 
 def self_managed_nodes_step(snap: Snapshot) -> dict | None:
@@ -446,24 +471,17 @@ def render_terminal(report: dict, color: bool = False) -> str:
 
     lines = [paint(" · ".join(head), "bold", color)]
     lines += section("CLUSTER", color) + cluster_lines(cluster)
-    if report["result"] == UP_TO_DATE:
-        lines += ["", f"Already on the latest EKS version ({cluster['current_version']}). Nothing to upgrade."]
-        return "\n".join(lines) + "\n"
-
-    lines += section("CHECKS", color)
-    for check in report["checks"]:
-        icon, style = STATUS_ICONS.get(check["status"], ("–", "gray"))
-        lines.append(f"  {paint(icon, style, color)}  {check['name']:<{CHECK_WIDTH}}{check['summary']}")
-    lines += finding_lines(report, BLOCK, "BLOCKERS", color)
-    lines += finding_lines(report, WARN, "WARNINGS", color)
-    lines += step_lines(report["steps"], color)
-    lines += downtime_lines(report["downtime"], color)
-    lines += result_lines(report, color)
+    if report["result"] != UP_TO_DATE:
+        lines += section("CHECKS", color) + check_lines(report, color)
+        lines += step_lines(report, color)
+        lines += downtime_lines(report["downtime"], color)
+    lines += section("RESULT", color) + [result_line(report, color)]
     return "\n".join(lines) + "\n"
 
 
 def section(title: str, color: bool) -> list[str]:
-    return ["", paint(title, "bold", color)]
+    line = "─" * (WIDTH - len(title) - 1)
+    return ["", f"{paint(title, 'bold', color)} {paint(line, 'gray', color)}", ""]
 
 
 def minute(timestamp: str) -> str:
@@ -475,7 +493,7 @@ def fact(label: str, *lines: str) -> list[str]:
     """Return "label  value"; more lines are aligned below the first value."""
     result = []
     for line in lines:
-        result.append(f"  {label:<{FACT_WIDTH}}{line}")
+        result.append(f"{label:<{FACT_WIDTH}}{line}")
         label = ""
     return result
 
@@ -556,7 +574,7 @@ def addon_lines(addons: list[dict]) -> list[str]:
     for addon in addons:
         suffix = "" if addon["managed"] else " (self-managed)"
         items.append(f"{addon['name']} {addon['version']}{suffix}")
-    return wrap(items, " · ", LINE_WIDTH - 2 - FACT_WIDTH)
+    return wrap(items, " · ", WIDTH - FACT_WIDTH)
 
 
 def wrap(items: list[str], separator: str, width: int) -> list[str]:
@@ -571,45 +589,109 @@ def wrap(items: list[str], separator: str, width: int) -> list[str]:
     return lines
 
 
-def finding_lines(report: dict, level: str, title: str, color: bool) -> list[str]:
-    findings = [finding for finding in report["findings"] if finding["level"] == level]
-    if not findings:
-        return []
-    icon, style = STATUS_ICONS[level]
-    lines = section(f"{title} ({len(findings)})", color)
-    for number, finding in enumerate(findings):
-        if number > 0:
-            lines.append("")
-        lines.append(f"  {paint(icon, style, color)} {finding['resource']}")
-        if finding["message"]:
-            lines.append(f"    {finding['message']}")
-        for detail in finding["details"]:
-            lines.append(f"      {detail}")
-        if finding["fix"].split():
-            first, *rest = wrap(finding["fix"].split(), " ", FIX_WIDTH)
-            lines.append(f"    → {first}")
-            lines += [f"      {line}" for line in rest]
-        lines.append(f"      Docs: {finding['docs']}")
+def wrap_text(text: str, indent: int, color: bool) -> list[str]:
+    """Wrap text and indent it. A command at the end gets its own lines."""
+    width = WIDTH - indent
+    lines = []
+    match = COMMAND.search(text)
+    prose = text[: match.start(1)] if match else text
+    if prose.strip():
+        lines += wrap(prose.split(), " ", width)
+    if match:
+        lines += command_lines(match[1], width, color)
+    return [" " * indent + line for line in lines]
+
+
+def command_lines(command: str, width: int, color: bool) -> list[str]:
+    """Split a long command before its options, so that it can be copied and run."""
+    first, *options = command.split(" --")
+    lines = wrap([first, *[f"--{option}" for option in options]], " ", width - 4)  # room for the indent and " \\"
+    lines = [lines[0], *[f"  {line}" for line in lines[1:]]]
+    lines = [f"{line} \\" for line in lines[:-1]] + lines[-1:]
+    if command.startswith("aws "):
+        lines = [paint(line, "cyan", color) for line in lines]
     return lines
 
 
-def step_lines(steps: list[dict], color: bool) -> list[str]:
-    if not steps:
+def with_marker(marker: str, lines: list[str], indent: int) -> list[str]:
+    """Put a marker, such as "→", in the indent of the first line."""
+    return [f"{' ' * indent}{marker} {lines[0].lstrip(' ')}", *lines[1:]]
+
+
+def check_lines(report: dict, color: bool) -> list[str]:
+    """Print the checks with a problem first, each with its findings, then one line per other check."""
+    statuses = list(STATUS_ICONS)
+    lines = []
+    for check in sorted(report["checks"], key=lambda check: statuses.index(check["status"])):
+        status, name = check["status"], check["name"]
+        icon, style = STATUS_ICONS[status]
+        if status == OK:
+            lines.append(f"{paint(f'[{icon}]', style, color)} {name:<{CHECK_WIDTH}}{paint(check['summary'], 'gray', color)}")
+            continue
+        if status == NOT_USED:
+            lines.append(paint(f"[{icon}] {name:<{CHECK_WIDTH}}{check['summary']}", style, color))
+            continue
+        lines.append(f"{paint(f'[{icon}]', style, color)} {paint(name, 'bold', color)}")
+        if status == NOT_CHECKED:
+            lines += wrap_text("N" + check["summary"].removeprefix("n"), 4, color)
+        for finding in report["findings"]:
+            if finding["check"] == name:
+                lines += finding_lines(finding, color)
+        lines.append("")
+    return lines if lines[-1] else lines[:-1]
+
+
+def finding_lines(finding: dict, color: bool) -> list[str]:
+    icon, style = STATUS_ICONS[finding["level"]]
+    problem = wrap_text(f"{finding['resource']} {finding['message']}", 6, color)
+    lines = with_marker(paint(icon, style, color), problem, 4)
+    lines += [f"      {detail}" for detail in finding["details"]]
+    if finding["fix"].strip():
+        lines += with_marker("→", wrap_text(finding["fix"], 8, color), 6)
+    return lines
+
+
+def step_lines(report: dict, color: bool) -> list[str]:
+    if not report["steps"]:
         return []
     lines = section("UPGRADE STEPS", color)
-    for number, step in enumerate(steps, start=1):
+    for number, step in enumerate(report["steps"], start=1):
         items, notes = step.get("items", []), step.get("notes", [])
         end = ":" if items or notes else "."
-        lines.append(f"  {number}. {step['title']}{end}")
+        lines += with_marker(f"{number}.", wrap_text(step["title"] + end, 3, color), 0)
         width = max((len(item.get("name", "")) for item in items), default=0)
         for item in items:
-            if "name" not in item:
-                lines.append(f"       {item['command']}")
-                continue
-            lines.append(f"       {item['name']:<{width}}  {item.get('from', '')} → {item['to']}")
-            lines.append(f"         {item['command']}")
-        lines += [f"     {note}" for note in notes]
-    return lines
+            if "name" in item:
+                lines.append(f"     {item['name']:<{width}}  {item.get('from', '')} → {item['to']}")
+                lines += wrap_text(item["command"], 7, color)
+            else:
+                lines += wrap_text(item["command"], 5, color)
+        for note in notes:
+            lines += wrap_text(note, 3, color)
+        lines.append("")
+    rollback = rollback_text(report)
+    return lines + wrap_text(rollback, 0, color) if rollback else lines[:-1]
+
+
+def rollback_text(report: dict) -> str:
+    """Tell how long the control plane can be rolled back, or "" when it can't or is not upgraded.
+
+    Conditions: https://docs.aws.amazon.com/eks/latest/userguide/rollback-cluster.html
+    """
+    cluster = report["cluster"]
+    titles = [step["title"] for step in report["steps"]]
+    support = (cluster["support"] or {}).get("status")
+    if not any(title.startswith(CONTROL_PLANE_TITLE) for title in titles) or support == "UNSUPPORTED":
+        return ""
+    text = f"Rollback to {cluster['current_version']} is possible for 7 days. Roll back the nodes first"
+    if any(title.startswith(AUTO_MODE_TITLE) for title in titles):
+        text += "; EKS does this itself for Auto Mode nodes"
+    text += "."
+    if cluster["fargate_pods"]:
+        text += " Delete the Fargate pods too and recreate them after the rollback."
+    if support == "EXTENDED" and cluster.get("upgrade_policy") == "STANDARD":
+        text += " Change the upgrade policy to EXTENDED before the rollback."
+    return text
 
 
 def downtime_lines(downtime: list[dict], color: bool) -> list[str]:
@@ -618,18 +700,22 @@ def downtime_lines(downtime: list[dict], color: bool) -> list[str]:
     width = max(len(entry["resource"]) for entry in downtime)
     lines = section("DOWNTIME WHILE NODES ROTATE", color)
     for entry in downtime:
-        lines.append(f"  {entry['resource']:<{width}}   {entry['reason']}")
+        lines.append(f"{entry['resource']:<{width}}   {entry['reason']}")
     return lines
 
 
-def result_lines(report: dict, color: bool) -> list[str]:
-    counts = [
-        plural(count_findings(report, BLOCK), "blocker"),
-        plural(count_findings(report, WARN), "warning"),
-    ]
-    not_checked = count_not_checked(report)
-    if not_checked:
-        counts.append(f"{not_checked} not checked")
-    label = paint("RESULT", "bold", color)
-    result = paint(report["result"].replace("_", " "), RESULT_COLORS[report["result"]], color)
-    return ["", f"{label}  {result} · {' · '.join(counts)}    exit code {report['exit_code']}"]
+def result_line(report: dict, color: bool) -> str:
+    if report["result"] == UP_TO_DATE:
+        text = f"Already on the latest EKS version ({report['cluster']['current_version']}). Nothing to upgrade."
+    else:
+        counts = [
+            plural(count_findings(report, BLOCK), "blocker"),
+            plural(count_findings(report, WARN), "warning"),
+        ]
+        not_checked = count_not_checked(report)
+        if not_checked:
+            counts.append(f"{not_checked} not checked")
+        text = " · ".join(counts)
+    icon, style = RESULT_ICONS[report["result"]]
+    label = f"{icon} {report['result'].replace('_', ' ')}"
+    return f"{paint(label, style, color)}  {text}"

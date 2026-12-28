@@ -11,9 +11,13 @@ Version and support (AWS)
 - WARN: standard support ends within 90 days
 - WARN: extended support already ended, EKS upgrades the cluster automatically
 
+Docs: [Kubernetes versions on EKS](https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html)
+
 EKS status (AWS)
 - BLOCK: cluster not ACTIVE
 - WARN: managed node group not ACTIVE
+
+Docs: [update a cluster](https://docs.aws.amazon.com/eks/latest/userguide/update-cluster.html), [node group errors](https://docs.aws.amazon.com/eks/latest/userguide/troubleshooting.html#troubleshoot-managed-node-groups)
 
 Upgrade Insights (AWS)
 - BLOCK: an insight for the target version has status ERROR
@@ -21,13 +25,20 @@ Upgrade Insights (AWS)
 
 Deprecated APIs, kubelet version skew and managed add-on compatibility come from Upgrade Insights.
 
+Docs: [cluster insights](https://docs.aws.amazon.com/eks/latest/userguide/cluster-insights.html)
+
 ## Nodes
 
 Node health
 - WARN: node NotReady or cordoned
 
+Docs: [debug a cluster](https://kubernetes.io/docs/tasks/debug/debug-cluster/), [drain a node](https://kubernetes.io/docs/tasks/administer-cluster/safely-drain-node/)
+
 Node AMIs (AWS)
-- WARN: no AMI release published for the node group's AMI type and the target
+- BLOCK: node group with an AL2 AMI type and target 1.33 or newer
+- WARN: no AMI release published for another AMI type and the target
+
+Docs: [AL2 AMI deprecation](https://docs.aws.amazon.com/eks/latest/userguide/eks-ami-deprecation-faqs.html)
 
 Karpenter
 - BLOCK: Karpenter older than the minimum for the target
@@ -36,8 +47,12 @@ Karpenter
 - WARN: EC2NodeClass with a pinned AMI
 - WARN: NodePool at 90% of a limit or more
 
+Docs: [compatibility matrix](https://karpenter.sh/docs/upgrading/compatibility/), [amiSelectorTerms](https://karpenter.sh/docs/concepts/nodeclasses/#specamiselectorterms), [NodePool limits](https://karpenter.sh/docs/concepts/nodepools/#speclimits), [AL2 AMI deprecation](https://docs.aws.amazon.com/eks/latest/userguide/eks-ami-deprecation-faqs.html)
+
 Fargate (AWS)
 - WARN: Fargate profile not ACTIVE
+
+Docs: [Fargate profiles](https://docs.aws.amazon.com/eks/latest/userguide/fargate-profile.html)
 
 ## Workloads
 
@@ -45,10 +60,21 @@ Drain blockers
 - BLOCK: PDB with expected pods and 0 disruptions allowed
 - BLOCK: pod covered by more than one PDB (one entry per set of PDBs)
 - WARN: pod with no owner
+- WARN: Deployment or StatefulSet with a toleration that has `operator: Exists`, no `key`, and no effect or `NoSchedule`
 - When EKS Auto Mode manages all nodes, the PDB problems are WARN instead of BLOCK
+
+A PDB with `unhealthyPodEvictionPolicy: AlwaysAllow` and no healthy pods is not a blocker, because pods that are not healthy can then be evicted.
+
+A workload that tolerates all taints can be scheduled back onto the node that is being drained, a known cause of `PodEvictionFailure` in managed node group updates. This part is skipped when the Deployments or StatefulSets cannot be read.
+
+An overlap is shown on the workload when all its pods belong to one workload, otherwise on the first pod.
+
+Docs: [PodDisruptionBudgets](https://kubernetes.io/docs/tasks/run-application/configure-pdb/), [unhealthy pod eviction policy](https://kubernetes.io/docs/tasks/run-application/configure-pdb/#unhealthy-pod-eviction-policy), [managed node update behavior](https://docs.aws.amazon.com/eks/latest/userguide/managed-node-update-behavior.html), [workload controllers](https://kubernetes.io/docs/concepts/workloads/controllers/)
 
 Pinned workloads
 - WARN: Deployment or StatefulSet pinned to a hostname (`nodeName`, `nodeSelector` or a single required affinity term)
+
+Docs: [assign pods to nodes](https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/)
 
 Workload health
 - WARN: Deployment with 0 replicas available
@@ -56,14 +82,22 @@ Workload health
 - WARN: pod Pending for more than 5 minutes
 - WARN: pod or namespace Terminating for more than 30 minutes
 
+Pods are grouped by workload, with one finding per problem. A pod of a ReplicaSet belongs to the Deployment whose selector matches it; other pods belong to their direct owner. Pods without a controller are listed one by one. A Deployment with 0 available replicas and crashlooping pods is one finding.
+
+Docs: [debug pods](https://kubernetes.io/docs/tasks/debug/debug-application/debug-pods/), [finalizers](https://kubernetes.io/docs/concepts/overview/working-with-objects/finalizers/)
+
 Webhooks
 - WARN: fail-closed webhook whose service has 0 ready endpoints
+
+Docs: [webhook good practices](https://kubernetes.io/docs/concepts/cluster-administration/admission-webhooks-good-practices/)
 
 ## Add-ons
 
 Add-ons (AWS)
 - WARN: managed add-on not ACTIVE
 - WARN: self-managed coredns, kube-proxy or aws-node version not compatible with the target, or image tag not parseable
+
+Docs: [EKS add-ons](https://docs.aws.amazon.com/eks/latest/userguide/eks-add-ons.html), [update an add-on](https://docs.aws.amazon.com/eks/latest/userguide/updating-an-add-on.html)
 
 ## Capacity
 
@@ -74,5 +108,13 @@ Subnets (AWS)
 
 The estimate per managed node group is `max(2 × AZs, maxUnavailable)` new nodes, each needing the node's pod capacity plus one IP, following the [managed node update behavior](https://docs.aws.amazon.com/eks/latest/userguide/managed-node-update-behavior.html). It assumes the VPC CNI without prefix delegation and overestimates with prefix delegation.
 
+Docs: [subnet requirements](https://docs.aws.amazon.com/eks/latest/userguide/network-reqs.html#network-requirements-subnets)
+
 ENI quota (AWS)
 - WARN: network interfaces in the region at 80% of the quota or more
+
+Docs: [request a quota increase](https://docs.aws.amazon.com/servicequotas/latest/userguide/request-quota-increase.html)
+
+## Rollback
+
+The line after the upgrade steps follows the [EKS rollback conditions](https://docs.aws.amazon.com/eks/latest/userguide/rollback-cluster.html). It is left out when the current version is out of extended support. The tool does not check the other conditions, such as add-on versions that the previous version does not support; EKS lists them as rollback readiness insights after the upgrade.
